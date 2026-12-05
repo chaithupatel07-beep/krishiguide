@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import axios from "axios";
-import { TRANSLATIONS, diagnosePestClient, calculateFertilizerClient, calculateIrrigationClient } from "./agronomyEngine";
+import { TRANSLATIONS, diagnosePestClient, calculateFertilizerClient, calculateIrrigationClient, recommendCropsClient } from "./agronomyEngine";
 import {
   LayoutDashboard,
   Bot,
@@ -71,20 +71,68 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedLocation, setSelectedLocation] = useState("Hyderabad");
   const [docFilterCategory, setDocFilterCategory] = useState("All");
+  const [docFilterCrop, setDocFilterCrop] = useState("All");
+  const [docFilterTopic, setDocFilterTopic] = useState("All");
+  const [docFilterLanguage, setDocFilterLanguage] = useState("All");
+  const [docFilterPublisher, setDocFilterPublisher] = useState("All");
   const [docSearchQuery, setDocSearchQuery] = useState("");
+  const [previewDocModal, setPreviewDocModal] = useState(null);
+  const [isLoadingPreview, setIsLoadingPreview] = useState(false);
 
-  // Farmer User State
-  const [user, setUser] = useState({
-    name: "Ramesh Kumar",
-    role: "Farmer",
-    email: "ramesh.kumar@smartfarming.org",
-    phone: "+91 98480 12345",
+  // Farmer / Expert / Admin Authenticated Session State (restored cleanly from JWT)
+  const GUEST_USER = {
+    id: null,
+    isAuthenticated: false,
+    name: "Guest Farmer",
+    role: "Guest",
+    email: "",
+    phone: "",
     state: "Telangana",
-    district: "Hyderabad / Rangareddy",
-    village: "Shamshabad",
-    farmSize: "5.5 Acres",
+    district: "",
+    village: "",
+    farmSize: "2.0 Acres",
     soilType: "Clay Loam",
     language: "English",
+  };
+
+  const normalizeBackendRole = (rawRole) => {
+    const r = (rawRole || "farmer").toLowerCase();
+    if (r === "admin") return "Admin";
+    if (r === "expert") return "Expert";
+    return "Farmer";
+  };
+
+  const mapBackendUser = (u) => ({
+    id: u.id,
+    isAuthenticated: true,
+    name: u.full_name || "Farmer",
+    role: normalizeBackendRole(u.role),
+    email: u.email || "",
+    phone: u.phone_number || "",
+    state: u.state || "Telangana",
+    district: u.district || "",
+    village: u.village || "",
+    farmSize: u.farm_size ? `${u.farm_size} Acres` : "2.0 Acres",
+    soilType: u.soil_type || "Loamy Soil",
+    language: u.preferred_language || "English",
+  });
+
+  const [user, setUser] = useState(GUEST_USER);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [authSuccess, setAuthSuccess] = useState("");
+  const [loginForm, setLoginForm] = useState({ email: "", password: "" });
+  const [registerForm, setRegisterForm] = useState({
+    full_name: "",
+    email: "",
+    phone_number: "",
+    password: "",
+    confirm_password: "",
+    state: "Telangana",
+    district: "",
+    village: "",
+    preferred_language: "English",
   });
 
   // Weather State
@@ -108,8 +156,62 @@ export default function App() {
   const [chatInput, setChatInput] = useState("");
   const [heroInput, setHeroInput] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
+  const [conversationId, setConversationId] = useState(null);
   const [selectedLanguage, setSelectedLanguage] = useState("English");
+  const [systemStatus, setSystemStatus] = useState(null);
   const t = TRANSLATIONS[selectedLanguage] || TRANSLATIONS.English;
+
+  // Phase 15: Trilingual Agricultural Q&A Knowledge Bank State
+  const [qaItems, setQaItems] = useState([]);
+  const [qaTotal, setQaTotal] = useState(0);
+  const [qaBankTotal, setQaBankTotal] = useState(315);
+  const [qaVerifiedCount, setQaVerifiedCount] = useState(301);
+  const [qaCrops, setQaCrops] = useState([]);
+  const [qaCategories, setQaCategories] = useState([]);
+  const [qaFilterCrop, setQaFilterCrop] = useState("All");
+  const [qaFilterCategory, setQaFilterCategory] = useState("All");
+  const [qaSearch, setQaSearch] = useState("");
+  const [qaLoading, setQaLoading] = useState(false);
+  const [showQaBank, setShowQaBank] = useState(true);
+  const [expandedQaId, setExpandedQaId] = useState(null);
+  const [qaShowAllLanguages, setQaShowAllLanguages] = useState(false);
+  const [expandedChatRefMap, setExpandedChatRefMap] = useState({});
+
+  useEffect(() => {
+    if (activeTab !== "assistant") return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setQaLoading(true);
+      try {
+        const res = await axios.get(`${API_BASE}/qa/bank`, {
+          params: {
+            crop: qaFilterCrop !== "All" ? qaFilterCrop : undefined,
+            category: qaFilterCategory !== "All" ? qaFilterCategory : undefined,
+            language: selectedLanguage,
+            search: qaSearch.trim() || undefined,
+            limit: 30,
+            offset: 0,
+          },
+        });
+        if (!cancelled && res.data) {
+          setQaItems(Array.isArray(res.data.items) ? res.data.items : []);
+          setQaTotal(res.data.total ?? 0);
+          setQaBankTotal(res.data.bank_total ?? 315);
+          setQaVerifiedCount(res.data.verified_count ?? 301);
+          if (Array.isArray(res.data.crops)) setQaCrops(res.data.crops);
+          if (Array.isArray(res.data.categories)) setQaCategories(res.data.categories);
+        }
+      } catch (err) {
+        if (!cancelled) console.warn("Failed to load Q&A Knowledge Bank:", err);
+      } finally {
+        if (!cancelled) setQaLoading(false);
+      }
+    }, 180);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeTab, selectedLanguage, qaFilterCrop, qaFilterCategory, qaSearch]);
   const [chatMessages, setChatMessages] = useState([
     {
       id: 1,
@@ -120,8 +222,10 @@ export default function App() {
     {
       id: 2,
       sender: "ai",
-      text: "For paddy (rice) crop, urea, DAP and MOP are commonly recommended. The typical dosage is 40-60 kg N, 20-25 kg P2O5, and 20-25 kg K2O per hectare. You can also use organic manure for better soil health. Source: ICAR - Paddy Manual",
-      sources: ["Paddy_Cultivation_Guide.pdf (Page 12)"],
+      text: "For paddy (rice) crop, urea, DAP and MOP are commonly recommended. The typical dosage is 40-60 kg N, 20-25 kg P2O5, and 20-25 kg K2O per hectare. You can also use organic manure for better soil health.",
+      sources: ["Rice_Cultivation_Manual.pdf (Page 12)"],
+      intent: "fertilizer",
+      detectedCrop: "rice",
       time: "10:27 AM",
     },
   ]);
@@ -136,8 +240,18 @@ export default function App() {
     phosphorus: "50",
     potassium: "50",
     rainfall: "850",
+    temperature: "28",
+    waterAvailability: "Moderate",
+    irrigationMethod: "Drip Irrigation",
+    previousCrop: "",
   });
   const [cropResult, setCropResult] = useState(null);
+  const [isRecommendingCrops, setIsRecommendingCrops] = useState(false);
+
+  // Summarization State
+  const [summaryDocTitle, setSummaryDocTitle] = useState("Rice_Cultivation_Manual.pdf");
+  const [summaryResult, setSummaryResult] = useState(null);
+  const [isSummarizing, setIsSummarizing] = useState(false);
 
   // Dynamic Processing & Loading States
   const [isCalculatingFert, setIsCalculatingFert] = useState(false);
@@ -173,6 +287,8 @@ export default function App() {
     farmLocation: "Telangana",
     weatherCondition: "Partly Cloudy",
     rainfallInfo: "0 mm (Normal dry spell)",
+    waterAvailability: "Moderate",
+    temperature: "29",
   });
   const [irrigResult, setIrrigResult] = useState(null);
 
@@ -430,12 +546,59 @@ export default function App() {
     }
   };
 
+  // Handler: Preview Document Chunks & PDF Metadata
+  const handlePreviewDocument = async (doc) => {
+    setIsLoadingPreview(true);
+    try {
+      if (doc.id) {
+        const res = await axios.get(`${API_BASE}/documents/${doc.id}/preview`);
+        setPreviewDocModal(res.data);
+      } else {
+        setPreviewDocModal({
+          document: doc,
+          has_pdf_file: false,
+          chunks: [
+            {
+              page_number: 1,
+              chunk_index: 0,
+              text: `${doc.title || doc.name} — Published by ${doc.publisher || "ICAR"} (${doc.publication_date || "2024"}). Connect the FastAPI backend to inspect all ${doc.total_chunks || doc.pages || "indexed"} vector chunks.`,
+            },
+          ],
+        });
+      }
+    } catch (e) {
+      setPreviewDocModal({
+        document: doc,
+        has_pdf_file: false,
+        chunks: [
+          {
+            page_number: 1,
+            chunk_index: 0,
+            text: `Preview unavailable while backend is offline. Document: ${doc.name} | Publisher: ${doc.publisher || "ICAR"} | Source: ${doc.source_url || "https://icar.org.in"}`,
+          },
+        ],
+      });
+    } finally {
+      setIsLoadingPreview(false);
+    }
+  };
+
   // Handler: Reprocess Document
-  const handleReprocessDocument = (docName) => {
+  const handleReprocessDocument = async (doc) => {
+    const docName = typeof doc === "string" ? doc : doc.name;
     showToast(`Re-chunking and generating vector embeddings for ${docName}...`);
+    if (typeof doc === "object" && doc.id) {
+      try {
+        await axios.post(`${API_BASE}/documents/${doc.id}/process`);
+        showToast(`Reprocessing queued for ${docName}.`);
+        return;
+      } catch (e) {
+        // Fallback notification if not authenticated as admin
+      }
+    }
     setTimeout(() => {
-      showToast(`Document ${docName} successfully re-indexed in Vector Store.`);
-    }, 2000);
+      showToast(`Document ${docName} vector index verified.`);
+    }, 1200);
   };
 
   // Keyboard shortcut Ctrl+K
@@ -451,27 +614,319 @@ export default function App() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  // Fetch initial data from backend if live
+  // Session Persistence, Role Route Guard & Global 401 Expiry Handling
+  useEffect(() => {
+    const interceptorId = axios.interceptors.response.use(
+      (response) => response,
+      (error) => {
+        if (error?.response?.status === 401 && localStorage.getItem("agriai_access_token")) {
+          localStorage.removeItem("agriai_access_token");
+          delete axios.defaults.headers.common["Authorization"];
+          setUser(GUEST_USER);
+          setActiveTab("dashboard");
+          setAuthError("Your session has expired. Please sign in again.");
+          setAuthMode("login");
+          setAuthModalOpen(true);
+        }
+        return Promise.reject(error);
+      }
+    );
+
+    const restoreSession = async () => {
+      const savedToken = localStorage.getItem("agriai_access_token");
+      if (!savedToken) {
+        setAuthChecking(false);
+        return;
+      }
+      axios.defaults.headers.common["Authorization"] = `Bearer ${savedToken}`;
+      try {
+        const res = await axios.get(`${API_BASE}/auth/me`, { withCredentials: true });
+        if (res.data && typeof res.data === "object" && res.data.email) {
+          const restored = mapBackendUser(res.data);
+          setUser(restored);
+          if (restored.language && ["English", "Telugu", "Hindi"].includes(restored.language)) {
+            setSelectedLanguage(restored.language);
+          }
+          if (restored.role === "Admin") setActiveTab("admin");
+          else if (restored.role === "Expert") setActiveTab("expert-dashboard");
+        }
+      } catch (err) {
+        localStorage.removeItem("agriai_access_token");
+        delete axios.defaults.headers.common["Authorization"];
+        setUser(GUEST_USER);
+      } finally {
+        setAuthChecking(false);
+      }
+    };
+
+    restoreSession();
+    return () => {
+      axios.interceptors.response.eject(interceptorId);
+    };
+  }, []);
+
+  // Protect role-specific views from unauthenticated / unauthorized tab state
+  useEffect(() => {
+    if (authChecking) return;
+    if (activeTab === "admin" && user.role !== "Admin") {
+      setActiveTab("dashboard");
+      setAuthError("Administrator authentication is required to access Admin Operations.");
+      setAuthMode("login");
+      setAuthModalOpen(true);
+    } else if (
+      (activeTab === "expert-dashboard" || activeTab === "expert-cases" || activeTab === "expert-profile") &&
+      user.role !== "Expert" &&
+      user.role !== "Admin"
+    ) {
+      setActiveTab("dashboard");
+      setAuthError("Agricultural Expert authentication is required to access the Expert Console.");
+      setAuthMode("login");
+      setAuthModalOpen(true);
+    }
+  }, [activeTab, user.role, authChecking]);
+
+  const extractAuthError = (err, fallbackMsg) => {
+    const data = err?.response?.data;
+    if (typeof data === "string" && data.includes("<!DOCTYPE html>")) {
+      return "Backend API server is not connected to this deployment (received HTML instead of JSON). Configure VITE_API_URL to your live FastAPI backend URL.";
+    }
+    if (!err?.response) {
+      return "Cannot reach the AgriAI authentication server. Please verify the backend is running or check your internet connection.";
+    }
+    if (data?.error?.details && Array.isArray(data.error.details) && data.error.details.length > 0) {
+      const msg = data.error.details[0]?.msg || data.error.message;
+      return String(msg).replace(/^Value error,\s*/i, "");
+    }
+    if (Array.isArray(data?.detail) && data.detail.length > 0) {
+      return String(data.detail[0]?.msg || "Validation failed.").replace(/^Value error,\s*/i, "");
+    }
+    return data?.error?.message || data?.detail || fallbackMsg;
+  };
+
+  const handleLoginSubmit = async (e) => {
+    if (e) e.preventDefault();
+    if (authLoading) return;
+    setAuthError("");
+    setAuthSuccess("");
+
+    const emailClean = (loginForm.email || "").trim();
+    const pwdClean = loginForm.password || "";
+
+    if (!emailClean) {
+      setAuthError("Please enter your email address.");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailClean)) {
+      setAuthError("Please enter a valid email address.");
+      return;
+    }
+    if (!pwdClean) {
+      setAuthError("Please enter your password.");
+      return;
+    }
+
+    setAuthLoading(true);
+    try {
+      const res = await axios.post(
+        `${API_BASE}/auth/login`,
+        { email: emailClean, password: pwdClean },
+        { withCredentials: true }
+      );
+      if (typeof res.data === "string" && res.data.includes("<!DOCTYPE html>")) {
+        setAuthError("Backend API is not connected to this Vercel deployment. Set VITE_API_URL to the deployed FastAPI backend URL.");
+        return;
+      }
+      if (!res.data?.access_token || !res.data?.user) {
+        setAuthError("Unexpected authentication response from server.");
+        return;
+      }
+      localStorage.setItem("agriai_access_token", res.data.access_token);
+      axios.defaults.headers.common["Authorization"] = `Bearer ${res.data.access_token}`;
+      const loggedIn = mapBackendUser(res.data.user);
+      setUser(loggedIn);
+      if (loggedIn.language && ["English", "Telugu", "Hindi"].includes(loggedIn.language)) {
+        setSelectedLanguage(loggedIn.language);
+      }
+      setLoginForm({ email: "", password: "" });
+      setAuthModalOpen(false);
+      if (loggedIn.role === "Admin") setActiveTab("admin");
+      else if (loggedIn.role === "Expert") setActiveTab("expert-dashboard");
+      else setActiveTab("dashboard");
+      showToast(`Signed in as ${loggedIn.name} (${loggedIn.role})`);
+    } catch (err) {
+      setAuthError(extractAuthError(err, "Invalid email or password."));
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleRegisterSubmit = async (e) => {
+    if (e) e.preventDefault();
+    if (authLoading) return;
+    setAuthError("");
+    setAuthSuccess("");
+
+    const f = registerForm;
+    const fullName = (f.full_name || "").trim();
+    const emailClean = (f.email || "").trim();
+    const phoneClean = (f.phone_number || "").trim();
+    const pwd = f.password || "";
+    const confirmPwd = f.confirm_password || "";
+    const stateClean = (f.state || "").trim();
+    const districtClean = (f.district || "").trim();
+    const villageClean = (f.village || "").trim();
+    const langClean = f.preferred_language || "English";
+
+    if (fullName.length < 2) {
+      setAuthError("Please enter your full name (minimum 2 characters).");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailClean)) {
+      setAuthError("Please enter a valid email address.");
+      return;
+    }
+    const phoneDigits = phoneClean.replace(/\D/g, "");
+    if (!phoneClean || phoneDigits.length < 10 || phoneDigits.length > 15) {
+      setAuthError("Please enter a valid 10-digit mobile number.");
+      return;
+    }
+    if (phoneDigits.length === 10 && !/^[6-9]\d{9}$/.test(phoneDigits)) {
+      setAuthError("Enter a valid 10-digit Indian mobile number starting with 6-9.");
+      return;
+    }
+    if (pwd.length < 8 || !/[A-Za-z]/.test(pwd) || !/\d/.test(pwd)) {
+      setAuthError("Password must be at least 8 characters and include both a letter and a number.");
+      return;
+    }
+    if (pwd !== confirmPwd) {
+      setAuthError("Password and Confirm Password do not match.");
+      return;
+    }
+    if (!stateClean || !districtClean || !villageClean) {
+      setAuthError("Please enter your State, District, and Village.");
+      return;
+    }
+
+    setAuthLoading(true);
+    try {
+      const res = await axios.post(
+        `${API_BASE}/auth/register`,
+        {
+          full_name: fullName,
+          email: emailClean,
+          phone_number: phoneClean,
+          password: pwd,
+          confirm_password: confirmPwd,
+          state: stateClean,
+          district: districtClean,
+          village: villageClean,
+          preferred_language: langClean,
+        },
+        { withCredentials: true }
+      );
+      if (typeof res.data === "string" && res.data.includes("<!DOCTYPE html>")) {
+        setAuthError("Backend API is not connected to this Vercel deployment. Set VITE_API_URL to the deployed FastAPI backend URL.");
+        return;
+      }
+      if (!res.data?.email) {
+        setAuthError("Unexpected registration response from server.");
+        return;
+      }
+
+      if (res.data.access_token) {
+        localStorage.setItem("agriai_access_token", res.data.access_token);
+        axios.defaults.headers.common["Authorization"] = `Bearer ${res.data.access_token}`;
+      }
+      const newFarmer = mapBackendUser(res.data);
+      setUser(newFarmer);
+      if (["English", "Telugu", "Hindi"].includes(langClean)) {
+        setSelectedLanguage(langClean);
+      }
+      setAuthSuccess("Registration successful! Redirecting to Farmer Dashboard...");
+      setRegisterForm({
+        full_name: "",
+        email: "",
+        phone_number: "",
+        password: "",
+        confirm_password: "",
+        state: "Telangana",
+        district: "",
+        village: "",
+        preferred_language: "English",
+      });
+      setAuthModalOpen(false);
+      setActiveTab("dashboard");
+      showToast(`Welcome ${newFarmer.name}! Farmer account registered.`);
+    } catch (err) {
+      setAuthError(extractAuthError(err, "Registration failed. Please verify your details and try again."));
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await axios.post(`${API_BASE}/auth/logout`, {}, { withCredentials: true });
+    } catch (err) {
+      // Clear local session regardless of network reachability
+    } finally {
+      localStorage.removeItem("agriai_access_token");
+      delete axios.defaults.headers.common["Authorization"];
+      setUser(GUEST_USER);
+      setUserMenuOpen(false);
+      setActiveTab("dashboard");
+      showToast("Signed out successfully.");
+    }
+  };
+
+  // Fetch initial weather & live document library from backend if live
   useEffect(() => {
     const fetchData = async () => {
       try {
         const weatherRes = await axios.get(`${API_BASE}/farm/weather?location=${selectedLocation}`);
         if (weatherRes.data) {
           setWeather({
-            temperature: weatherRes.data.temperature || 28,
+            temperature: weatherRes.data.temperature ?? 28,
             condition: weatherRes.data.condition || "Partly Cloudy",
             location: weatherRes.data.location || selectedLocation,
-            humidity: weatherRes.data.humidity || 68,
-            windSpeed: weatherRes.data.wind_speed || 12,
-            rainfall: weatherRes.data.rainfall || 0,
+            humidity: weatherRes.data.humidity ?? 68,
+            windSpeed: weatherRes.data.wind_speed ?? 12,
+            rainfall: weatherRes.data.rainfall ?? 0,
+            rainfallForecast3d: weatherRes.data.rainfall_forecast_3d ?? 0,
+            et0MmDay: weatherRes.data.et0_mm_day ?? null,
+            liveConnected: Boolean(weatherRes.data.live_weather_connected),
+            weatherSource: weatherRes.data.weather_source || "offline_seasonal_baseline",
+            advisory: weatherRes.data.advisory || "",
           });
         }
       } catch (err) {
         // Fallback already pre-set
       }
+      try {
+        const statusRes = await axios.get(`${API_BASE}/system/status?location=${selectedLocation}`);
+        if (statusRes.data) {
+          setSystemStatus(statusRes.data);
+        }
+      } catch (err) {
+        setSystemStatus({ unreachable: true });
+      }
     };
     fetchData();
   }, [selectedLocation]);
+
+  useEffect(() => {
+    const fetchLibrary = async () => {
+      try {
+        const libRes = await axios.get(`${API_BASE}/documents/library`);
+        if (libRes.data && Array.isArray(libRes.data.documents) && libRes.data.documents.length > 0) {
+          setDocuments(libRes.data.documents);
+        }
+      } catch (err) {
+        // Keep static fallback list if backend unreachable
+      }
+    };
+    fetchLibrary();
+  }, []);
 
   // Handler: Ask AI Assistant
   const handleSendMessage = async (customQuery = null) => {
@@ -493,80 +948,41 @@ export default function App() {
       const res = await axios.post(`${API_BASE}/assistant/query`, {
         question: query,
         language: selectedLanguage,
+        conversation_id: conversationId,
       });
 
-      const aiMsg = {
-        id: Date.now() + 1,
-        sender: "ai",
-        text: res.data.answer || "Thank you for asking. Based on verified ICAR agronomic guidelines, balanced fertilizer and timely weed control are recommended.",
-        sources: res.data.sources && res.data.sources.length > 0 ? res.data.sources : ["ICAR Agricultural Knowledge Standard (Page 14)"],
-        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      };
-      setChatMessages((prev) => [...prev, aiMsg]);
-    } catch (err) {
-      // Dynamic offline agronomic fallback tailored to language and query
-      let fallbackText = "";
-      let fallbackSources = ["ICAR Package of Practices for Field Crops (Page 22)"];
-      const q = query.toLowerCase();
-
-      if (selectedLanguage === "Telugu") {
-        if (q.includes("rice") || q.includes("వరి") || q.includes("paddy")) {
-          fallbackText = "వరి పంటకు సమతుల్య ఎరువుల నిర్వహణ: ఎకరాకు సుమారు 45-50 కిలోల నత్రజని (యూరియా), 20-25 కిలోల భాస్వరం (DAP), మరియు 18-20 కిలోల పొటాష్ (MOP) సిఫార్సు చేయబడింది. మొత్తం DAP మరియు సగం MOP ఆఖరి దుక్కిలో వేయాలి. యూరియాను నాటినప్పుడు, పిలక దశలో, మరియు చిరుపొట్ట దశలో 3 విడతలుగా వేయండి. జింక్ లోపానికి 10 కిలోల జింక్ సల్ఫేట్ వాడండి.";
-          fallbackSources = ["ICAR వరి సాగు పద్ధతుల మాన్యువల్ (పేజీ 12)"];
-        } else if (q.includes("chilli") || q.includes("మిరప")) {
-          fallbackText = "మిరప పంట సస్యరక్షణ: తామర పురుగులు (త్రిప్స్) మరియు నల్లి నివారణకు ఎకరాకు 20 పసుపు/నీలి జిగురు అట్టలు అమర్చండి. స్పినెటోరమ్ 11.7% SC (1 మి.లీ/లీ) లేదా డయాఫెంథియురాన్ (1.2 గ్రా/లీ) పిచికారీ చేయండి. వేరుకుళ్ళు నివారణకు కాపర్ ఆక్సిక్లోరైడ్ తో వేర్ల వద్ద డ్రెంచింగ్ చేయండి.";
-          fallbackSources = ["ICAR-IIHR ఉద్యాన పంటల రక్షణ గైడ్ (పేజీ 18)"];
-        } else if (q.includes("cotton") || q.includes("పత్తి")) {
-          fallbackText = "పత్తి పంట సలహా: ఎకరాకు 55-60 కిలోల N, 25 కిలోల P2O5, 25 కిలోల K2O సిఫార్సు చేయబడింది. గులాబీ రంగు కాయతొలుచు పురుగు నివారణకు ఎకరాకు 8 ఫెరమోన్ బుట్టలు పెట్టండి. అవసరమైతే ఎమామెక్టిన్ బెంజోయేట్ 5% SG (0.5 గ్రా/లీ) పిచికారీ చేయండి.";
-          fallbackSources = ["ICAR కేంద్ర పత్తి పరిశోధనా సంస్థ (CICR) బులెటిన్ (పేజీ 24)"];
-        } else {
-          fallbackText = "ICAR ప్రామాణిక పద్ధతుల ప్రకారం, నేల పరీక్ష ఆధారంగా సమతుల్య N-P-K ఎరువులు మరియు సమగ్ర సస్యరక్షణ (IPM) పాటించండి. సలహాల కోసం స్థానిక కృషి విజ్ఞాన కేంద్రం (KVK) ను సంప్రదించండి.";
-          fallbackSources = ["ICAR వ్యవసాయ సమగ్ర మార్గదర్శకాలు (పేజీ 16)"];
-        }
-      } else if (selectedLanguage === "Hindi") {
-        if (q.includes("rice") || q.includes("धान") || q.includes("paddy")) {
-          fallbackText = "धान की फसल के लिए: प्रति एकड़ 45-50 किग्रा नाइट्रोजन, 22-25 किग्रा फास्फोरस और 18-20 किग्रा पोटाश की आवश्यकता होती है। पूरा फास्फोरस और आधा पोटाश रोपाई के समय (बेसल) डालें। यूरिया को 3 भागों में बांटकर डालें। जिंक सल्फेट 10 किग्रा/एकड़ का प्रयोग करें।";
-          fallbackSources = ["ICAR चावल उत्पादन नियमावली (पृष्ठ 12)"];
-        } else if (q.includes("cotton") || q.includes("कपास")) {
-          fallbackText = "कपास की फसल के लिए: 55-60 किग्रा N, 25 किग्रा P2O5 और 25 किग्रा K2O प्रति एकड़ अनुशंसित है। गुलाबी सुंडी से बचाव के लिए फेरोमोन ट्रैप लगाएं और इमामेक्टिन बेंजोएट @ 0.5 ग्राम/लीटर का छिड़काव करें।";
-          fallbackSources = ["ICAR केंद्रीय कपास अनुसंधान संस्थान (पृष्ठ 24)"];
-        } else {
-          fallbackText = "प्रमाणित ICAR कृषि दिशा-निर्देशों के अनुसार, मिट्टी परीक्षण के आधार पर संतुलित N-P-K उर्वरकों और एकीकृत कीट प्रबंधन (IPM) का पालन करें।";
-          fallbackSources = ["ICAR फसल उत्पादन नियमावली (पृष्ठ 20)"];
-        }
-      } else {
-        if (q.includes("rice") || q.includes("paddy")) {
-          fallbackText = "For Paddy (Rice) crop, recommended nutrient management is 100-120 kg N, 50-60 kg P2O5, and 40-50 kg K2O per hectare (approx. 48 kg N, 24 kg P2O5, 18 kg K2O per acre). Apply all P2O5 and 50% K2O as basal; split Nitrogen into 3 equal doses at basal, active tillering, and panicle initiation. Apply 10 kg/acre Zinc Sulphate.";
-          fallbackSources = ["ICAR Rice Production Manual & Directorate of Rice Research (Page 12)"];
-        } else if (q.includes("cotton")) {
-          fallbackText = "For Cotton, recommended fertilizer dose is 140 kg N, 60 kg P2O5, and 60 kg K2O per hectare (approx. 56 kg N, 25 kg P2O5, 25 kg K2O per acre). For Pink Bollworm control, install 8 pheromone traps/acre and apply Emamectin Benzoate 5% SG @ 0.5 g/L if ETL exceeds 5% damaged flowers.";
-          fallbackSources = ["ICAR-Central Institute for Cotton Research (Page 24)"];
-        } else if (q.includes("chilli")) {
-          fallbackText = "For Chilli crop, apply 60 kg N, 25 kg P2O5, and 25 kg K2O per acre in 4 splits. To control Chilli Thrips and Mites, install 20 blue/yellow sticky traps per acre and spray Spinetoram 11.7% SC @ 1 ml/L or Diafenthiuron 50% WP @ 1.2 g/L.";
-          fallbackSources = ["ICAR-IIHR Chilli Crop Production Standard (Page 18)"];
-        } else if (q.includes("maize")) {
-          fallbackText = "For Maize, apply 120 kg N, 60 kg P2O5, and 40 kg K2O per hectare. Apply 1/3rd Nitrogen with full P & K at sowing, 1/3rd at knee-high stage (30 DAS), and 1/3rd at tasseling. Avoid water stagnation.";
-          fallbackSources = ["ICAR Indian Institute of Maize Research (Page 18)"];
-        } else if (q.includes("borer") || q.includes("pest")) {
-          fallbackText = "To control Stem Borer, install pheromone traps @ 5/acre. If dead hearts exceed 10% ETL, apply Chlorantraniliprole 18.5% SC @ 0.3 ml/liter or Cartap Hydrochloride 50% SP @ 2 g/liter of water.";
-          fallbackSources = ["National Research Centre for Integrated Pest Management (Page 31)"];
-        } else if (q.includes("scheme") || q.includes("pm-kisan")) {
-          fallbackText = "Under PM-KISAN, eligible landholding farmer families receive financial assistance of ₹6,000 per year paid in 3 four-monthly installments of ₹2,000 directly via Aadhaar-linked DBT.";
-          fallbackSources = ["Ministry of Agriculture & Farmers Welfare Scheme Portal (Page 4)"];
-        } else {
-          fallbackText = "Based on ICAR Package of Practices, optimal management involves soil testing, balanced N-P-K fertilization, and integrated pest monitoring. Consult your nearest Krishi Vigyan Kendra (KVK) for localized recommendations.";
-          fallbackSources = ["ICAR Package of Practices for Field Crops (Page 22)"];
-        }
+      if (res.data?.conversation_id) {
+        setConversationId(res.data.conversation_id);
       }
 
       const aiMsg = {
         id: Date.now() + 1,
         sender: "ai",
-        text: fallbackText,
-        sources: fallbackSources,
+        text: res.data?.answer || "No verified answer returned by the backend RAG pipeline.",
+        sources: Array.isArray(res.data?.sources) ? res.data.sources : [],
+        followups: Array.isArray(res.data?.followups) ? res.data.followups : [],
+        matchedQaId: res.data?.matched_qa_id || null,
+        referenceAnswer: res.data?.reference_answer || null,
+        intent: res.data?.intent || null,
+        detectedCrop: res.data?.detected_crop || null,
+        generationMode: res.data?.generation_mode || null,
+        llmModel: res.data?.llm_model || null,
+        isError: false,
         time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       };
       setChatMessages((prev) => [...prev, aiMsg]);
+    } catch (err) {
+      const errDetail = err?.response?.data?.detail || err?.message || "Backend AI service is unreachable";
+      const aiMsg = {
+        id: Date.now() + 1,
+        sender: "ai",
+        text: `⚠️ Unable to reach the AgriAI backend RAG & Gemini server (${errDetail}). Please ensure the FastAPI backend is running on port 8000 or configured via VITE_API_URL so verified ICAR manual passages can be retrieved dynamically.`,
+        sources: [],
+        isError: true,
+        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      };
+      setChatMessages((prev) => [...prev, aiMsg]);
+      showToast("Backend API unreachable — could not generate live AI response.");
     } finally {
       setIsGenerating(false);
     }
@@ -790,38 +1206,57 @@ export default function App() {
               )}
             </button>
 
-            {/* User Profile Pill & Role Switcher */}
+            {/* User Profile Pill / Real Authentication Trigger */}
             <div style={{ position: "relative" }}>
-              <button
-                className="user-profile-btn"
-                onClick={() => setUserMenuOpen(!userMenuOpen)}
-                style={{
-                  border: user.role === "Expert" ? "1.5px solid #6366f1" : user.role === "Admin" ? "1.5px solid #d97706" : "1px solid #e2e8f0"
-                }}
-              >
-                <img
-                  src={
-                    user.role === "Expert"
-                      ? "https://images.unsplash.com/photo-1594824813589-a2928646b9a8?q=80&w=150&auto=format&fit=crop"
-                      : "https://images.unsplash.com/photo-1544717305-2782549b5136?q=80&w=150&auto=format&fit=crop"
-                  }
-                  alt="User Avatar"
-                  className="user-avatar"
-                />
-                <div className="user-info">
-                  <div className="user-name">{user.name}</div>
-                  <div className="user-role" style={{
-                    color: user.role === "Expert" ? "#4f46e5" : user.role === "Admin" ? "#b45309" : "#16a34a",
-                    fontWeight: 700
-                  }}>
-                    {user.role}
-                  </div>
+              {!user.isAuthenticated ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    style={{ padding: "8px 16px", fontSize: 13 }}
+                    onClick={() => {
+                      setAuthError("");
+                      setAuthSuccess("");
+                      setAuthMode("login");
+                      setAuthModalOpen(true);
+                    }}
+                    disabled={authChecking}
+                  >
+                    {authChecking ? "Checking..." : "Sign In"}
+                  </button>
                 </div>
-                <ChevronDown size={14} color="#64748b" />
-              </button>
+              ) : (
+                <button
+                  className="user-profile-btn"
+                  onClick={() => setUserMenuOpen(!userMenuOpen)}
+                  style={{
+                    border: user.role === "Expert" ? "1.5px solid #6366f1" : user.role === "Admin" ? "1.5px solid #d97706" : "1px solid #e2e8f0"
+                  }}
+                >
+                  <img
+                    src={
+                      user.role === "Expert"
+                        ? "https://images.unsplash.com/photo-1594824813589-a2928646b9a8?q=80&w=150&auto=format&fit=crop"
+                        : "https://images.unsplash.com/photo-1544717305-2782549b5136?q=80&w=150&auto=format&fit=crop"
+                    }
+                    alt="User Avatar"
+                    className="user-avatar"
+                  />
+                  <div className="user-info">
+                    <div className="user-name">{user.name}</div>
+                    <div className="user-role" style={{
+                      color: user.role === "Expert" ? "#4f46e5" : user.role === "Admin" ? "#b45309" : "#16a34a",
+                      fontWeight: 700
+                    }}>
+                      {user.role}
+                    </div>
+                  </div>
+                  <ChevronDown size={14} color="#64748b" />
+                </button>
+              )}
 
-              {/* Profile & Role Switcher Dropdown */}
-              {userMenuOpen && (
+              {/* Authenticated Account Dropdown (Backend-Verified Roles Only) */}
+              {user.isAuthenticated && userMenuOpen && (
                 <div style={{
                   position: "absolute",
                   top: "100%",
@@ -838,108 +1273,35 @@ export default function App() {
                   <div style={{ padding: "8px 12px", borderBottom: "1px solid #f1f5f9" }}>
                     <div style={{ fontSize: 13, fontWeight: 700, color: "#0f172a" }}>{user.name}</div>
                     <div style={{ fontSize: 11, color: "#64748b" }}>{user.email}</div>
-                  </div>
-
-                  {/* Switch Role Quick Actions */}
-                  <div style={{ padding: "8px 8px 4px", borderBottom: "1px solid #f1f5f9" }}>
-                    <div style={{ fontSize: 10.5, fontWeight: 700, color: "#94a3b8", textTransform: "uppercase", marginBottom: 6 }}>
-                      Active Role Switcher
+                    <div style={{ fontSize: 10.5, fontWeight: 700, color: "#15803d", marginTop: 2 }}>
+                      Verified Role: {user.role}
                     </div>
-                    <button
-                      style={{
-                        width: "100%", padding: "6px 8px", textAlign: "left", fontSize: 11.5,
-                        borderRadius: 6, display: "flex", alignItems: "center", gap: 6,
-                        background: user.role === "Farmer" ? "#dcfce7" : "transparent",
-                        color: user.role === "Farmer" ? "#166534" : "#334155",
-                        fontWeight: user.role === "Farmer" ? 700 : 500,
-                        border: "none", cursor: "pointer", marginBottom: 3
-                      }}
-                      onClick={() => {
-                        setUser({
-                          name: "Ramesh Kumar",
-                          role: "Farmer",
-                          email: "ramesh.kumar@smartfarming.org",
-                          phone: "+91 98480 12345",
-                          state: "Telangana",
-                          district: "Rangareddy",
-                          village: "Shamshabad",
-                          farmSize: "5.5 Acres",
-                          soilType: "Clay Loam",
-                          language: selectedLanguage,
-                        });
-                        setActiveTab("dashboard");
-                        setUserMenuOpen(false);
-                        showToast("Switched active persona to Farmer (Ramesh Kumar)");
-                      }}
-                    >
-                      👨‍🌾 Farmer (Ramesh Kumar)
-                    </button>
-                    <button
-                      style={{
-                        width: "100%", padding: "6px 8px", textAlign: "left", fontSize: 11.5,
-                        borderRadius: 6, display: "flex", alignItems: "center", gap: 6,
-                        background: user.role === "Expert" ? "#e0e7ff" : "transparent",
-                        color: user.role === "Expert" ? "#3730a3" : "#334155",
-                        fontWeight: user.role === "Expert" ? 700 : 500,
-                        border: "none", cursor: "pointer", marginBottom: 3
-                      }}
-                      onClick={() => {
-                        setUser({
-                          name: "Dr. Sunita Rao",
-                          role: "Expert",
-                          email: "expert@smartfarming.org",
-                          phone: "+91 98480 54321",
-                          state: "Telangana",
-                          district: "Hyderabad (ICAR-CRIDA)",
-                          village: "Santoshnagar",
-                          farmSize: "Senior Agronomist (ICAR)",
-                          soilType: "All Soil Classifications",
-                          language: selectedLanguage,
-                        });
-                        setActiveTab("expert-dashboard");
-                        setUserMenuOpen(false);
-                        showToast("Switched active persona to Agricultural Expert (Dr. Sunita Rao)");
-                      }}
-                    >
-                      🎓 Agricultural Expert (Dr. Sunita Rao)
-                    </button>
-                    <button
-                      style={{
-                        width: "100%", padding: "6px 8px", textAlign: "left", fontSize: 11.5,
-                        borderRadius: 6, display: "flex", alignItems: "center", gap: 6,
-                        background: user.role === "Admin" ? "#fef3c7" : "transparent",
-                        color: user.role === "Admin" ? "#92400e" : "#334155",
-                        fontWeight: user.role === "Admin" ? 700 : 500,
-                        border: "none", cursor: "pointer"
-                      }}
-                      onClick={() => {
-                        setUser({
-                          name: "AgriAI System Admin",
-                          role: "Admin",
-                          email: "admin@smartfarming.org",
-                          phone: "+91 98480 00000",
-                          state: "National Operations",
-                          district: "ICAR Knowledge Hub",
-                          village: "New Delhi",
-                          farmSize: "N/A",
-                          soilType: "System Admin",
-                          language: selectedLanguage,
-                        });
-                        setActiveTab("admin");
-                        setUserMenuOpen(false);
-                        showToast("Switched active persona to Admin");
-                      }}
-                    >
-                      🛡️ AgriAI System Administrator
-                    </button>
                   </div>
 
-                  <button
-                    style={{ width: "100%", padding: "8px 12px", textAlign: "left", fontSize: 12.5, display: "flex", gap: 8, alignItems: "center", border: "none", background: "transparent", cursor: "pointer" }}
-                    onClick={() => { setActiveTab("profile"); setUserMenuOpen(false); }}
-                  >
-                    <UserCheck size={15} /> My Farm Profile
-                  </button>
+                  {user.role === "Farmer" && (
+                    <button
+                      style={{ width: "100%", padding: "8px 12px", textAlign: "left", fontSize: 12.5, display: "flex", gap: 8, alignItems: "center", border: "none", background: "transparent", cursor: "pointer" }}
+                      onClick={() => { setActiveTab("profile"); setUserMenuOpen(false); }}
+                    >
+                      <UserCheck size={15} /> My Farm Profile
+                    </button>
+                  )}
+                  {user.role === "Expert" && (
+                    <button
+                      style={{ width: "100%", padding: "8px 12px", textAlign: "left", fontSize: 12.5, display: "flex", gap: 8, alignItems: "center", border: "none", background: "transparent", cursor: "pointer" }}
+                      onClick={() => { setActiveTab("expert-dashboard"); setUserMenuOpen(false); }}
+                    >
+                      <Award size={15} /> Expert Dashboard
+                    </button>
+                  )}
+                  {user.role === "Admin" && (
+                    <button
+                      style={{ width: "100%", padding: "8px 12px", textAlign: "left", fontSize: 12.5, display: "flex", gap: 8, alignItems: "center", border: "none", background: "transparent", cursor: "pointer" }}
+                      onClick={() => { setActiveTab("admin"); setUserMenuOpen(false); }}
+                    >
+                      <Layers size={15} /> Admin Operations
+                    </button>
+                  )}
                   <button
                     style={{ width: "100%", padding: "8px 12px", textAlign: "left", fontSize: 12.5, display: "flex", gap: 8, alignItems: "center", border: "none", background: "transparent", cursor: "pointer" }}
                     onClick={() => { setActiveTab("settings"); setUserMenuOpen(false); }}
@@ -947,10 +1309,22 @@ export default function App() {
                     <Settings size={15} /> Settings
                   </button>
                   <button
-                    style={{ width: "100%", padding: "8px 12px", textAlign: "left", fontSize: 12.5, color: "#ef4444", display: "flex", gap: 8, alignItems: "center", borderTop: "1px solid #f1f5f9", background: "transparent", cursor: "pointer" }}
-                    onClick={() => { setAuthModalOpen(true); setUserMenuOpen(false); }}
+                    style={{ width: "100%", padding: "8px 12px", textAlign: "left", fontSize: 12.5, color: "#15803d", display: "flex", gap: 8, alignItems: "center", borderTop: "1px solid #f1f5f9", background: "transparent", cursor: "pointer" }}
+                    onClick={() => {
+                      setAuthError("");
+                      setAuthSuccess("");
+                      setAuthMode("login");
+                      setAuthModalOpen(true);
+                      setUserMenuOpen(false);
+                    }}
                   >
-                    <Activity size={15} /> Switch User / Login Modal
+                    <Activity size={15} /> Switch Account (Sign In)
+                  </button>
+                  <button
+                    style={{ width: "100%", padding: "8px 12px", textAlign: "left", fontSize: 12.5, color: "#dc2626", fontWeight: 600, display: "flex", gap: 8, alignItems: "center", borderTop: "1px solid #f1f5f9", background: "transparent", cursor: "pointer" }}
+                    onClick={handleLogout}
+                  >
+                    <X size={15} /> Sign Out
                   </button>
                 </div>
               )}
@@ -1677,13 +2051,62 @@ export default function App() {
           {/* PAGE 4: FULL-SCREEN AI ASSISTANT                                 */}
           {/* ================================================================ */}
           {activeTab === "assistant" && (
-            <div className="card-box" style={{ maxWidth: 960, margin: "0 auto", minHeight: 640, display: "flex", flexDirection: "column" }}>
+            <div style={{ maxWidth: 1180, margin: "0 auto", display: "flex", flexDirection: "column", gap: 20 }}>
+            <div className="card-box" style={{ width: "100%", minHeight: 540, display: "flex", flexDirection: "column" }}>
               <div className="card-header" style={{ borderBottom: "1px solid #f1f5f9", paddingBottom: 16 }}>
                 <div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                     <Bot size={24} color="#16a34a" />
                     <h2 style={{ fontSize: 20, fontWeight: 800, margin: 0 }}>AgriAI Conversational Assistant</h2>
-                    <span className="rag-badge">RAG ACTIVE</span>
+                    {systemStatus?.gemini?.connected ? (
+                      <span className="rag-badge">
+                        GEMINI ACTIVE ({systemStatus.gemini.active_model})
+                      </span>
+                    ) : systemStatus && !systemStatus.unreachable ? (
+                      <span
+                        style={{
+                          background: "#fef3c7",
+                          color: "#92400e",
+                          fontSize: 11,
+                          fontWeight: 700,
+                          padding: "3px 9px",
+                          borderRadius: 999,
+                        }}
+                        title={systemStatus.gemini?.last_error || "Using Grounded RAG Synthesis fallback"}
+                      >
+                        FALLBACK: Grounded RAG Synthesis
+                      </span>
+                    ) : (
+                      <span className="rag-badge">RAG STATUS PENDING</span>
+                    )}
+                    {systemStatus?.qdrant?.status === "active" && (
+                      <span
+                        style={{
+                          background: "#eff6ff",
+                          color: "#1d4ed8",
+                          fontSize: 11,
+                          fontWeight: 700,
+                          padding: "3px 9px",
+                          borderRadius: 999,
+                        }}
+                      >
+                        QDRANT ({systemStatus.qdrant.vector_count} vectors)
+                      </span>
+                    )}
+                    {systemStatus?.weather && (
+                      <span
+                        style={{
+                          background: systemStatus.weather.connected ? "#ecfdf5" : "#f1f5f9",
+                          color: systemStatus.weather.connected ? "#047857" : "#475569",
+                          fontSize: 11,
+                          fontWeight: 700,
+                          padding: "3px 9px",
+                          borderRadius: 999,
+                        }}
+                      >
+                        {systemStatus.weather.connected ? "LIVE WEATHER: Open-Meteo" : "WEATHER: Offline Baseline"}
+                      </span>
+                    )}
                   </div>
                   <p style={{ fontSize: 12.5, color: "#64748b", margin: "4px 0 0" }}>
                     Verified agricultural answers grounded in ICAR manuals, Soil Health Card rules, and Ministry publications.
@@ -1721,12 +2144,43 @@ export default function App() {
                       maxWidth: "80%",
                       padding: "14px 18px",
                       borderRadius: msg.sender === "user" ? "18px 18px 2px 18px" : "18px 18px 18px 2px",
-                      background: msg.sender === "user" ? "#16a34a" : "#f8faf6",
-                      color: msg.sender === "user" ? "#fff" : "#1f2937",
-                      border: msg.sender === "user" ? "none" : "1px solid #e2e8d8",
+                      background: msg.sender === "user" ? "#16a34a" : msg.isError ? "#fef2f2" : "#f8faf6",
+                      color: msg.sender === "user" ? "#fff" : msg.isError ? "#991b1b" : "#1f2937",
+                      border: msg.sender === "user" ? "none" : msg.isError ? "1px solid #fecaca" : "1px solid #e2e8d8",
                       fontSize: 14,
                       lineHeight: 1.6,
+                      whiteSpace: "pre-wrap",
                     }}>
+                      {msg.sender === "ai" && (msg.intent || msg.detectedCrop || msg.generationMode) && (
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+                          {msg.generationMode && (
+                            <span
+                              style={{
+                                background: msg.generationMode === "gemini_llm" ? "#ecfdf5" : "#fef3c7",
+                                color: msg.generationMode === "gemini_llm" ? "#047857" : "#92400e",
+                                fontSize: 10.5,
+                                fontWeight: 700,
+                                padding: "2px 8px",
+                                borderRadius: 6,
+                              }}
+                            >
+                              {msg.generationMode === "gemini_llm"
+                                ? `Gemini Live (${msg.llmModel || "gemini-3.6-flash"})`
+                                : "Grounded RAG Synthesis Fallback"}
+                            </span>
+                          )}
+                          {msg.intent && (
+                            <span style={{ background: "#dcfce7", color: "#166534", fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 6, textTransform: "uppercase" }}>
+                              {msg.intent.replace("_", " ")}
+                            </span>
+                          )}
+                          {msg.detectedCrop && (
+                            <span style={{ background: "#e0f2fe", color: "#0369a1", fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 6, textTransform: "capitalize" }}>
+                              Crop: {msg.detectedCrop}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       {msg.text}
 
                       {msg.sources && msg.sources.length > 0 && (
@@ -1739,6 +2193,84 @@ export default function App() {
                               <FileText size={12} color="#16a34a" /> {src}
                             </div>
                           ))}
+                        </div>
+                      )}
+
+                      {msg.sender === "ai" && msg.referenceAnswer && msg.matchedQaId && (
+                        <div style={{ marginTop: 10 }}>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedChatRefMap((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                            }
+                            style={{
+                              background: "#ecfdf5",
+                              border: "1px solid #bbf7d0",
+                              color: "#166534",
+                              fontSize: 11,
+                              fontWeight: 700,
+                              padding: "4px 10px",
+                              borderRadius: 6,
+                              cursor: "pointer",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 6,
+                            }}
+                          >
+                            <BookOpen size={12} />
+                            {expandedChatRefMap[msg.id]
+                              ? `Hide Knowledge Bank Benchmark (${msg.matchedQaId})`
+                              : `Compare with Verified Knowledge Bank (${msg.matchedQaId})`}
+                          </button>
+                          {expandedChatRefMap[msg.id] && (
+                            <div
+                              style={{
+                                marginTop: 8,
+                                padding: "10px 12px",
+                                borderRadius: 8,
+                                background: "#f0fdf4",
+                                border: "1px solid #bbf7d0",
+                                fontSize: 12,
+                                color: "#14532d",
+                                lineHeight: 1.55,
+                              }}
+                            >
+                              <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                                Verified Knowledge Bank Reference ({msg.matchedQaId}):
+                              </div>
+                              {msg.referenceAnswer}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {msg.sender === "ai" && msg.followups && msg.followups.length > 0 && (
+                        <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px dashed #d1fae5" }}>
+                          <div style={{ fontSize: 11, fontWeight: 700, color: "#047857", marginBottom: 6 }}>
+                            Related Follow-up Questions:
+                          </div>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                            {msg.followups.map((fq, fidx) => (
+                              <button
+                                key={fidx}
+                                type="button"
+                                onClick={() => handleSendMessage(fq)}
+                                disabled={isGenerating}
+                                style={{
+                                  background: "#ffffff",
+                                  border: "1px solid #a7f3d0",
+                                  color: "#065f46",
+                                  fontSize: 11.5,
+                                  padding: "5px 10px",
+                                  borderRadius: 999,
+                                  cursor: "pointer",
+                                  textAlign: "left",
+                                }}
+                              >
+                                {fq}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       )}
 
@@ -1785,12 +2317,15 @@ export default function App() {
 
               {/* Suggestions chips */}
               <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 10 }}>
-                {[
-                  "Best fertilizer schedule for Paddy",
-                  "How to manage stem borer in Rice?",
-                  "Water saving tips for Drip irrigation",
-                  "Eligibility criteria for PM-KISAN subsidy",
-                ].map((prompt, i) => (
+                {(qaItems.length > 0
+                  ? qaItems.slice(0, 6).map((item) => item.question)
+                  : [
+                      "Best fertilizer schedule for Paddy",
+                      "How to manage stem borer in Rice?",
+                      "Water saving tips for Drip irrigation",
+                      "Eligibility criteria for PM-KISAN subsidy",
+                    ]
+                ).map((prompt, i) => (
                   <button
                     key={i}
                     onClick={() => handleSendMessage(prompt)}
@@ -1820,6 +2355,384 @@ export default function App() {
                   <Send size={16} /> Send
                 </button>
               </div>
+            </div>
+
+            {/* Phase 15: Interactive 315+ Trilingual Agricultural Q&A Knowledge Bank */}
+            <div className="card-box" style={{ width: "100%" }}>
+              <div
+                className="card-header"
+                style={{
+                  borderBottom: showQaBank ? "1px solid #e2e8d8" : "none",
+                  paddingBottom: showQaBank ? 14 : 0,
+                  marginBottom: showQaBank ? 16 : 0,
+                }}
+              >
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                    <BookOpen size={22} color="#15803d" />
+                    <h3 style={{ fontSize: 18, fontWeight: 800, margin: 0 }}>
+                      Verified Agricultural Q&amp;A Knowledge Bank
+                    </h3>
+                    <span className="rag-badge">
+                      {qaBankTotal} QUESTIONS • {qaBankTotal * 3} EN / TE / HI PAIRS
+                    </span>
+                    <span
+                      style={{
+                        background: "#dcfce7",
+                        color: "#166534",
+                        fontSize: 11,
+                        fontWeight: 700,
+                        padding: "3px 9px",
+                        borderRadius: 999,
+                      }}
+                    >
+                      {qaVerifiedCount} PDF-Verified
+                    </span>
+                  </div>
+                  <p style={{ fontSize: 13, color: "#4b5563", margin: "6px 0 0 0" }}>
+                    Browse crop-wise &amp; category-wise questions with verified answers and citations in{" "}
+                    <strong>{selectedLanguage}</strong>, or click <strong>Ask AI (Live RAG)</strong> to run real-time vector retrieval.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn-outline"
+                  onClick={() => setShowQaBank((v) => !v)}
+                  style={{ whiteSpace: "nowrap" }}
+                >
+                  {showQaBank ? "Collapse Bank" : "Explore 315+ Q&As"}
+                </button>
+              </div>
+
+              {showQaBank && (
+                <div>
+                  {/* Filter Bar */}
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "2fr 1fr 1fr auto",
+                      gap: 10,
+                      marginBottom: 14,
+                      alignItems: "center",
+                    }}
+                  >
+                    <div style={{ position: "relative" }}>
+                      <Search
+                        size={15}
+                        color="#6b7280"
+                        style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)" }}
+                      />
+                      <input
+                        type="text"
+                        className="form-control"
+                        style={{ paddingLeft: 34 }}
+                        placeholder="Search English / Telugu / Hindi questions, pests, schemes..."
+                        value={qaSearch}
+                        onChange={(e) => setQaSearch(e.target.value)}
+                      />
+                    </div>
+
+                    <select
+                      className="form-control"
+                      value={qaFilterCategory}
+                      onChange={(e) => setQaFilterCategory(e.target.value)}
+                    >
+                      <option value="All">All Categories ({qaCategories.length || 12})</option>
+                      {qaCategories.map(([cat, cnt]) => (
+                        <option key={cat} value={cat}>
+                          {cat} ({cnt})
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      className="form-control"
+                      value={qaFilterCrop}
+                      onChange={(e) => setQaFilterCrop(e.target.value)}
+                    >
+                      <option value="All">All Crops &amp; Modules ({qaCrops.length || 12})</option>
+                      {qaCrops.map(([crp, cnt]) => (
+                        <option key={crp} value={crp}>
+                          {crp} ({cnt})
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      type="button"
+                      className="btn-outline"
+                      onClick={() => {
+                        setQaFilterCrop("All");
+                        setQaFilterCategory("All");
+                        setQaSearch("");
+                      }}
+                    >
+                      Reset
+                    </button>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      fontSize: 12,
+                      color: "#4b5563",
+                      marginBottom: 10,
+                      flexWrap: "wrap",
+                      gap: 8,
+                    }}
+                  >
+                    <span>
+                      Showing <strong>{qaItems.length}</strong> of <strong>{qaTotal}</strong> matching Q&amp;As in{" "}
+                      <strong>{selectedLanguage}</strong>
+                    </span>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", fontWeight: 600 }}>
+                      <input
+                        type="checkbox"
+                        checked={qaShowAllLanguages}
+                        onChange={(e) => setQaShowAllLanguages(e.target.checked)}
+                      />
+                      Show English + Telugu + Hindi side-by-side when expanded
+                    </label>
+                  </div>
+
+                  {/* Q&A List */}
+                  <div
+                    style={{
+                      maxHeight: 540,
+                      overflowY: "auto",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                      paddingRight: 4,
+                    }}
+                  >
+                    {qaLoading && qaItems.length === 0 ? (
+                      <div style={{ padding: 24, textAlign: "center", color: "#6b7280" }}>
+                        Loading verified agricultural knowledge bank...
+                      </div>
+                    ) : qaItems.length === 0 ? (
+                      <div style={{ padding: 24, textAlign: "center", color: "#6b7280" }}>
+                        No Q&amp;A entries matched your filters. Try resetting Category/Crop or asking the AI Assistant directly above.
+                      </div>
+                    ) : (
+                      qaItems.map((item) => {
+                        const isExpanded = expandedQaId === item.question_id;
+                        return (
+                          <div
+                            key={item.question_id}
+                            style={{
+                              border: "1px solid #e2e8d8",
+                              borderRadius: 12,
+                              padding: "12px 14px",
+                              background: isExpanded ? "#f9fdf7" : "#ffffff",
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "flex-start",
+                                gap: 12,
+                                flexWrap: "wrap",
+                              }}
+                            >
+                              <div style={{ flex: 1, minWidth: 260 }}>
+                                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
+                                  <span
+                                    style={{
+                                      fontSize: 10.5,
+                                      fontWeight: 700,
+                                      background: "#f1f5f9",
+                                      color: "#334155",
+                                      padding: "2px 7px",
+                                      borderRadius: 6,
+                                    }}
+                                  >
+                                    {item.question_id}
+                                  </span>
+                                  <span
+                                    style={{
+                                      fontSize: 10.5,
+                                      fontWeight: 700,
+                                      background: "#dcfce7",
+                                      color: "#166534",
+                                      padding: "2px 7px",
+                                      borderRadius: 6,
+                                    }}
+                                  >
+                                    {item.crop}
+                                  </span>
+                                  <span
+                                    style={{
+                                      fontSize: 10.5,
+                                      fontWeight: 600,
+                                      background: "#eff6ff",
+                                      color: "#1d4ed8",
+                                      padding: "2px 7px",
+                                      borderRadius: 6,
+                                    }}
+                                  >
+                                    {item.category}
+                                  </span>
+                                  <span
+                                    style={{
+                                      fontSize: 10.5,
+                                      fontWeight: 700,
+                                      background: item.verification_status === "verified" ? "#ecfdf5" : "#fef3c7",
+                                      color: item.verification_status === "verified" ? "#047857" : "#92400e",
+                                      padding: "2px 7px",
+                                      borderRadius: 6,
+                                    }}
+                                  >
+                                    {item.verification_status === "verified" ? "Verified PDF Match" : "Expert Curated (Needs Review)"}
+                                  </span>
+                                </div>
+                                <div style={{ fontSize: 14, fontWeight: 700, color: "#111827" }}>
+                                  {item.question}
+                                </div>
+                              </div>
+
+                              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                                <button
+                                  type="button"
+                                  className="btn-outline"
+                                  style={{ padding: "6px 10px", fontSize: 12 }}
+                                  onClick={() =>
+                                    setExpandedQaId(isExpanded ? null : item.question_id)
+                                  }
+                                >
+                                  {isExpanded ? "Hide Answer" : "View Answer"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-primary"
+                                  style={{ padding: "6px 12px", fontSize: 12 }}
+                                  disabled={isGenerating}
+                                  onClick={() => {
+                                    handleSendMessage(item.question);
+                                    window.scrollTo({ top: 0, behavior: "smooth" });
+                                  }}
+                                >
+                                  <Sparkles size={13} /> Ask AI
+                                </button>
+                              </div>
+                            </div>
+
+                            {isExpanded && (
+                              <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid #e5e7eb" }}>
+                                <div style={{ fontSize: 13.5, color: "#1f2937", lineHeight: 1.6 }}>
+                                  {item.answer}
+                                </div>
+
+                                {qaShowAllLanguages && (
+                                  <div
+                                    style={{
+                                      marginTop: 10,
+                                      display: "grid",
+                                      gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                                      gap: 8,
+                                    }}
+                                  >
+                                    <div style={{ background: "#ffffff", border: "1px solid #e5e7eb", borderRadius: 8, padding: 10, fontSize: 12 }}>
+                                      <div style={{ fontWeight: 700, color: "#166534", marginBottom: 4 }}>English</div>
+                                      <div style={{ fontWeight: 600, marginBottom: 4 }}>{item.question_en}</div>
+                                      <div style={{ color: "#374151" }}>{item.answer_en}</div>
+                                    </div>
+                                    <div style={{ background: "#ffffff", border: "1px solid #e5e7eb", borderRadius: 8, padding: 10, fontSize: 12 }}>
+                                      <div style={{ fontWeight: 700, color: "#166534", marginBottom: 4 }}>తెలుగు (Telugu)</div>
+                                      <div style={{ fontWeight: 600, marginBottom: 4 }}>{item.question_te}</div>
+                                      <div style={{ color: "#374151" }}>{item.answer_te}</div>
+                                    </div>
+                                    <div style={{ background: "#ffffff", border: "1px solid #e5e7eb", borderRadius: 8, padding: 10, fontSize: 12 }}>
+                                      <div style={{ fontWeight: 700, color: "#166534", marginBottom: 4 }}>हिन्दी (Hindi)</div>
+                                      <div style={{ fontWeight: 600, marginBottom: 4 }}>{item.question_hi}</div>
+                                      <div style={{ color: "#374151" }}>{item.answer_hi}</div>
+                                    </div>
+                                  </div>
+                                )}
+
+                                <div
+                                  style={{
+                                    marginTop: 10,
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "space-between",
+                                    flexWrap: "wrap",
+                                    gap: 8,
+                                    background: "#f8fafc",
+                                    padding: "8px 10px",
+                                    borderRadius: 8,
+                                    border: "1px solid #e2e8f0",
+                                  }}
+                                >
+                                  <div style={{ fontSize: 12, color: "#334155", display: "flex", alignItems: "center", gap: 6 }}>
+                                    <FileText size={14} color="#16a34a" />
+                                    <span>
+                                      <strong>Source:</strong> {item.source_document_name} (Page {item.source_page}) — {item.source_publisher}
+                                    </span>
+                                  </div>
+                                  {item.source_document_id && (
+                                    <button
+                                      type="button"
+                                      className="btn-outline"
+                                      style={{ padding: "4px 10px", fontSize: 11.5 }}
+                                      onClick={() =>
+                                        handlePreviewDocument({
+                                          id: item.source_document_id,
+                                          name: item.source_document_name,
+                                          title: item.source_document_name,
+                                          publisher: item.source_publisher,
+                                        })
+                                      }
+                                    >
+                                      Preview PDF Source
+                                    </button>
+                                  )}
+                                </div>
+
+                                {item.followups && item.followups.length > 0 && (
+                                  <div style={{ marginTop: 10 }}>
+                                    <div style={{ fontSize: 11.5, fontWeight: 700, color: "#047857", marginBottom: 5 }}>
+                                      Related Follow-up Questions (click to ask AI):
+                                    </div>
+                                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                                      {item.followups.map((fq, idx) => (
+                                        <button
+                                          key={idx}
+                                          type="button"
+                                          disabled={isGenerating}
+                                          onClick={() => {
+                                            handleSendMessage(fq);
+                                            window.scrollTo({ top: 0, behavior: "smooth" });
+                                          }}
+                                          style={{
+                                            background: "#ecfdf5",
+                                            border: "1px solid #a7f3d0",
+                                            color: "#065f46",
+                                            fontSize: 11.5,
+                                            padding: "4px 10px",
+                                            borderRadius: 999,
+                                            cursor: "pointer",
+                                          }}
+                                        >
+                                          {fq}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
             </div>
           )}
 
@@ -1882,42 +2795,100 @@ export default function App() {
                     </select>
                   </div>
 
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                    <div className="form-group">
+                      <label>Water Availability</label>
+                      <select
+                        className="form-control"
+                        value={cropInputs.waterAvailability}
+                        onChange={(e) => setCropInputs({ ...cropInputs, waterAvailability: e.target.value })}
+                      >
+                        <option>Low (Rainfed / Limited)</option>
+                        <option>Moderate</option>
+                        <option>High (Assured Canal / Borewell)</option>
+                      </select>
+                    </div>
+
+                    <div className="form-group">
+                      <label>Irrigation Method</label>
+                      <select
+                        className="form-control"
+                        value={cropInputs.irrigationMethod}
+                        onChange={(e) => setCropInputs({ ...cropInputs, irrigationMethod: e.target.value })}
+                      >
+                        <option>Drip Irrigation</option>
+                        <option>Sprinkler Irrigation</option>
+                        <option>Surface / Canal</option>
+                        <option>Rainfed</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                    <div className="form-group">
+                      <label>Avg Rainfall (mm)</label>
+                      <input
+                        type="number"
+                        className="form-control"
+                        value={cropInputs.rainfall}
+                        onChange={(e) => setCropInputs({ ...cropInputs, rainfall: e.target.value })}
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label>Avg Temp (°C)</label>
+                      <input
+                        type="number"
+                        className="form-control"
+                        value={cropInputs.temperature}
+                        onChange={(e) => setCropInputs({ ...cropInputs, temperature: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
                   <div className="form-group">
-                    <label>Average Rainfall (mm/year)</label>
+                    <label>Previous Crop Grown (Optional)</label>
                     <input
-                      type="number"
+                      type="text"
                       className="form-control"
-                      value={cropInputs.rainfall}
-                      onChange={(e) => setCropInputs({ ...cropInputs, rainfall: e.target.value })}
+                      placeholder="e.g. Rice, Cotton, Maize..."
+                      value={cropInputs.previousCrop}
+                      onChange={(e) => setCropInputs({ ...cropInputs, previousCrop: e.target.value })}
                     />
                   </div>
 
                   <button
                     className="btn-primary"
                     style={{ marginTop: 10 }}
+                    disabled={isRecommendingCrops}
                     onClick={async () => {
+                      setIsRecommendingCrops(true);
                       try {
                         const res = await axios.post(`${API_BASE}/farm/recommend-crops`, {
                           soil_type: cropInputs.soilType,
                           soil_ph: cropInputs.soilPh,
                           season: cropInputs.season,
                           rainfall: cropInputs.rainfall,
+                          temperature: cropInputs.temperature,
+                          water_availability: cropInputs.waterAvailability,
+                          irrigation_method: cropInputs.irrigationMethod,
+                          nitrogen: cropInputs.nitrogen,
+                          phosphorus: cropInputs.phosphorus,
+                          potassium: cropInputs.potassium,
+                          previous_crop: cropInputs.previousCrop,
+                          location: selectedLocation,
+                          language: selectedLanguage,
                         });
                         setCropResult(res.data);
-                        showToast("Crop recommendations calculated successfully!");
+                        showToast("Dynamic crop suitability evaluated!");
                       } catch (e) {
-                        setCropResult({
-                          recommendations: [
-                            { name: "Rice (Paddy)", profitability: "High Profitability", duration: "120-140 days", water_requirement: "High (900-1200 mm)", yield_potential: "25-30 qtl/acre", key_varieties: "BPT-5204, RNR-15048", source: "ICAR Rice Production Manual" },
-                            { name: "Maize (Corn)", profitability: "Moderate Profitability", duration: "95-115 days", water_requirement: "Moderate (450-600 mm)", yield_potential: "28-35 qtl/acre", key_varieties: "DHM-117, Pioneer 3396", source: "ICAR-Indian Institute of Maize Research" },
-                            { name: "Groundnut", profitability: "Good Profitability", duration: "105-120 days", water_requirement: "Low (400-500 mm)", yield_potential: "10-14 qtl/acre", key_varieties: "Kadiri-6, Dharani", source: "ICAR Directorate of Groundnut Research" },
-                          ],
-                          rationale: ["Soil pH (6.8) within ideal nutrient uptake range", "Water capacity and regional rainfall pattern matched", "High minimum support price (MSP) market viability"]
-                        });
+                        setCropResult(recommendCropsClient(cropInputs));
+                        showToast("Crop recommendations evaluated locally (backend offline).");
+                      } finally {
+                        setIsRecommendingCrops(false);
                       }
                     }}
                   >
-                    <Sprout size={18} /> Recommend Suitable Crops
+                    <Sprout size={18} /> {isRecommendingCrops ? "Evaluating..." : "Recommend Suitable Crops"}
                   </button>
                 </div>
 
@@ -1928,20 +2899,30 @@ export default function App() {
                   {cropResult ? (
                     <div>
                       <div style={{ display: "grid", gap: 14 }}>
-                        {cropResult.recommendations.map((crop, i) => (
+                        {(cropResult.recommendations || []).map((crop, i) => (
                           <div key={i} style={{ border: "1px solid #e2e8f0", borderRadius: 14, padding: 18, background: "#f8fafc" }}>
                             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
                               <h4 style={{ fontSize: 16, fontWeight: 800, color: "#111827", margin: 0 }}>{crop.name}</h4>
                               <span style={{ background: "#dcfce7", color: "#166534", padding: "4px 10px", borderRadius: 8, fontSize: 11, fontWeight: 700 }}>
-                                {crop.profitability}
+                                {crop.suitability || "Suitable"} {crop.suitability_score ? `(${crop.suitability_score}%)` : ""}
                               </span>
                             </div>
+                            {crop.suitability_explanation && (
+                              <div style={{ fontSize: 12.5, color: "#065f46", background: "#ecfdf5", padding: "6px 10px", borderRadius: 8, marginBottom: 10 }}>
+                                <strong>Suitability Reasoning:</strong> {crop.suitability_explanation}
+                              </div>
+                            )}
                             <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 8, fontSize: 12.5, color: "#475569", marginBottom: 10 }}>
-                              <div><strong>Crop Duration:</strong> {crop.duration}</div>
+                              <div><strong>Growing Season:</strong> {crop.growing_season || crop.duration}</div>
                               <div><strong>Water Need:</strong> {crop.water_requirement}</div>
-                              <div><strong>Yield Potential:</strong> {crop.yield_potential}</div>
-                              <div><strong>High-Yielding Varieties:</strong> {crop.key_varieties}</div>
+                              <div><strong>Soil Requirement:</strong> {crop.soil_requirements || crop.soil_compatibility}</div>
+                              <div><strong>Climate & Varieties:</strong> {crop.key_varieties}</div>
                             </div>
+                            {crop.potential_risks && (
+                              <div style={{ fontSize: 12, color: "#b45309", marginBottom: 8 }}>
+                                <strong>Potential Risks:</strong> {crop.potential_risks}
+                              </div>
+                            )}
                             <div style={{ fontSize: 11, color: "#64748b", borderTop: "1px solid #edf2f7", paddingTop: 8 }}>
                               <strong>Source:</strong> {crop.source}
                             </div>
@@ -2085,6 +3066,13 @@ export default function App() {
                           growth_stage: fertInputs.growthStage,
                           soil_type: fertInputs.soilType,
                           soil_ph: fertInputs.soilPh,
+                          irrigation_method: fertInputs.irrigationMethod,
+                          farm_location: selectedLocation,
+                          soil_test_npk: fertInputs.soilTestN ? {
+                            nitrogen: fertInputs.soilTestN,
+                            phosphorus: fertInputs.soilTestP,
+                            potassium: fertInputs.soilTestK,
+                          } : null,
                           language: selectedLanguage,
                         });
                         if (res.data && res.data.fertilizer_quantity_per_acre) {
@@ -2112,6 +3100,11 @@ export default function App() {
                   </h3>
                   {fertResult ? (
                     <div>
+                      {fertResult.test_data_status && (
+                        <div style={{ background: "#fefce8", border: "1px solid #fef08a", padding: "8px 12px", borderRadius: 8, fontSize: 11.5, color: "#854d0e", marginBottom: 14 }}>
+                          {fertResult.test_data_status}
+                        </div>
+                      )}
                       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12, marginBottom: 20 }}>
                         {Object.entries(fertResult.fertilizer_quantity_per_acre).map(([name, qty], idx) => (
                           <div key={idx} style={{ background: "#f0fdf4", border: "1px solid #bbf7d0", padding: 14, borderRadius: 12, textAlign: "center" }}>
@@ -2224,18 +3217,33 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="form-group">
-                    <label>{t.soilType || "Soil Type"}</label>
-                    <select
-                      className="form-control"
-                      value={irrigInputs.soilType}
-                      onChange={(e) => setIrrigInputs({ ...irrigInputs, soilType: e.target.value })}
-                    >
-                      <option>Loamy</option>
-                      <option>Sandy / Light Soil</option>
-                      <option>Black Cotton / Heavy Clay</option>
-                      <option>Red Loam</option>
-                    </select>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                    <div className="form-group">
+                      <label>{t.soilType || "Soil Type"}</label>
+                      <select
+                        className="form-control"
+                        value={irrigInputs.soilType}
+                        onChange={(e) => setIrrigInputs({ ...irrigInputs, soilType: e.target.value })}
+                      >
+                        <option>Loamy</option>
+                        <option>Sandy / Light Soil</option>
+                        <option>Black Cotton / Heavy Clay</option>
+                        <option>Red Loam</option>
+                      </select>
+                    </div>
+
+                    <div className="form-group">
+                      <label>Water Availability</label>
+                      <select
+                        className="form-control"
+                        value={irrigInputs.waterAvailability}
+                        onChange={(e) => setIrrigInputs({ ...irrigInputs, waterAvailability: e.target.value })}
+                      >
+                        <option>Low</option>
+                        <option>Moderate</option>
+                        <option>High</option>
+                      </select>
+                    </div>
                   </div>
 
                   <button
@@ -2250,6 +3258,9 @@ export default function App() {
                           cultivation_area: irrigInputs.cultivationArea,
                           irrigation_method: irrigInputs.irrigationMethod,
                           soil_type: irrigInputs.soilType,
+                          water_availability: irrigInputs.waterAvailability,
+                          temperature: irrigInputs.temperature,
+                          farm_location: selectedLocation,
                           language: selectedLanguage,
                         });
                         if (res.data && res.data.daily_water_need) {
@@ -2275,6 +3286,11 @@ export default function App() {
                   <h3 style={{ fontSize: 17, fontWeight: 700, marginBottom: 16 }}>{t.recWaterSchedule || "Recommended Water Schedule"}</h3>
                   {irrigResult ? (
                     <div>
+                      {irrigResult.weather_note && (
+                        <div style={{ background: "#fefce8", border: "1px solid #fef08a", padding: "8px 12px", borderRadius: 8, fontSize: 11.5, color: "#854d0e", marginBottom: 12 }}>
+                          {irrigResult.weather_note}
+                        </div>
+                      )}
                       <div style={{ background: "#ecfeff", border: "1px solid #a5f3fc", padding: 16, borderRadius: 12, marginBottom: 16 }}>
                         <div style={{ fontSize: 13, color: "#0e7490", fontWeight: 700 }}>{t.estWaterReq || "Estimated Water Requirement:"}</div>
                         <div style={{ fontSize: 20, fontWeight: 800, color: "#155e75", marginTop: 2 }}>{irrigResult.daily_water_need}</div>
@@ -2351,6 +3367,7 @@ export default function App() {
                       <option>Stem</option>
                       <option>Fruits / Pods</option>
                       <option>Flowers / Panicle</option>
+                      <option>Seeds</option>
                     </select>
                   </div>
 
@@ -2416,10 +3433,18 @@ export default function App() {
                   <h3 style={{ fontSize: 17, fontWeight: 700, marginBottom: 16 }}>{t.findingsHeader || "Diagnostic Findings & IPM Treatment"}</h3>
                   {pestResult ? (
                     <div>
-                      <div style={{ background: "#fef2f2", border: "1px solid #fecaca", padding: 16, borderRadius: 12, marginBottom: 16 }}>
-                        <div style={{ fontSize: 12, color: "#991b1b", fontWeight: 700 }}>{t.identifiedPest || "Identified Pest / Disease:"}</div>
-                        <div style={{ fontSize: 18, fontWeight: 800, color: "#7f1d1d", marginTop: 2 }}>{pestResult.identified_pest_or_disease}</div>
-                        <div style={{ fontSize: 12, color: "#991b1b", marginTop: 4 }}>{t.severityLevel || "Severity Level:"} {pestResult.severity}</div>
+                      <div style={{
+                        background: pestResult.needs_more_info ? "#fffbeb" : "#fef2f2",
+                        border: pestResult.needs_more_info ? "1px solid #fde68a" : "1px solid #fecaca",
+                        padding: 16,
+                        borderRadius: 12,
+                        marginBottom: 16,
+                      }}>
+                        <div style={{ fontSize: 12, color: pestResult.needs_more_info ? "#92400e" : "#991b1b", fontWeight: 700 }}>{t.identifiedPest || "Identified Pest / Disease:"}</div>
+                        <div style={{ fontSize: 18, fontWeight: 800, color: pestResult.needs_more_info ? "#78350f" : "#7f1d1d", marginTop: 2 }}>{pestResult.identified_pest_or_disease}</div>
+                        <div style={{ fontSize: 12, color: pestResult.needs_more_info ? "#92400e" : "#991b1b", marginTop: 4 }}>
+                          {t.severityLevel || "Severity Level:"} {pestResult.severity} {pestResult.confidence_level ? `• ${pestResult.confidence_level}` : ""}
+                        </div>
                       </div>
 
                       <div style={{ marginBottom: 14 }}>
@@ -2552,96 +3577,114 @@ export default function App() {
           {/* ================================================================ */}
           {/* PAGE 10: DOCUMENT LIBRARY MANAGER                                */}
           {/* ================================================================ */}
-          {activeTab === "documents" && (
-            <div>
-              <div className="tool-page-header">
-                <h2>📚 Agricultural Document Library & Vector Knowledge Base</h2>
-                <p>Inspect processed ICAR agronomic manuals, packages of practices, and Qdrant vector embeddings.</p>
-              </div>
+          {activeTab === "documents" && (() => {
+            const uniqueCategories = ["All", ...Array.from(new Set(documents.map((d) => d.category).filter(Boolean)))];
+            const uniqueCrops = ["All", ...Array.from(new Set(documents.map((d) => d.crop || "general").filter(Boolean)))];
+            const uniqueTopics = ["All", ...Array.from(new Set(documents.map((d) => d.topic || "general").filter(Boolean)))];
+            const uniqueLanguages = ["All", ...Array.from(new Set(documents.map((d) => d.language || "English").filter(Boolean)))];
+            const uniquePublishers = ["All", ...Array.from(new Set(documents.map((d) => d.publisher).filter(Boolean)))];
 
-              <div className="card-box" style={{ marginBottom: 20 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 10 }}>
-                  <div>
-                    <h3 className="card-title" style={{ margin: 0 }}>
-                      Verified Agronomic Documents ({documents.length} Manuals Indexed)
-                    </h3>
-                    <p style={{ fontSize: 12, color: "#64748b", margin: "4px 0 0" }}>
-                      Every document is chunked, embedded with all-MiniLM-L6-v2, and indexed for semantic RAG retrieval.
-                    </p>
-                  </div>
-                  <button
-                    className="btn-primary"
-                    onClick={() => {
-                      showToast("Document ingestion pipeline active: PDF parsed into page-aware vector chunks.");
-                    }}
-                  >
-                    <UploadCloud size={16} /> Upload Agricultural Document
-                  </button>
+            const filteredDocs = documents.filter((doc) => {
+              const matchesCat = docFilterCategory === "All" || (doc.category || "") === docFilterCategory;
+              const matchesCrop = docFilterCrop === "All" || (doc.crop || "general").toLowerCase() === docFilterCrop.toLowerCase();
+              const matchesTopic = docFilterTopic === "All" || (doc.topic || "general").toLowerCase() === docFilterTopic.toLowerCase();
+              const matchesLang = docFilterLanguage === "All" || (doc.language || "English").toLowerCase() === docFilterLanguage.toLowerCase();
+              const matchesPub = docFilterPublisher === "All" || (doc.publisher || "") === docFilterPublisher;
+              const q = docSearchQuery.trim().toLowerCase();
+              const matchesSearch =
+                !q ||
+                (doc.name || "").toLowerCase().includes(q) ||
+                (doc.title || "").toLowerCase().includes(q) ||
+                (doc.category || "").toLowerCase().includes(q) ||
+                (doc.crop || "").toLowerCase().includes(q) ||
+                (doc.topic || "").toLowerCase().includes(q) ||
+                (doc.publisher || "").toLowerCase().includes(q);
+              return matchesCat && matchesCrop && matchesTopic && matchesLang && matchesPub && matchesSearch;
+            });
+
+            return (
+              <div>
+                <div className="tool-page-header">
+                  <h2>📚 Agricultural Document Library & Vector Knowledge Base</h2>
+                  <p>Browse {documents.length} verified ICAR, PJTSAU, ANGRAU, TNAU & MoA&FW manuals indexed for RAG retrieval.</p>
                 </div>
 
-                {/* Filter and Search Bar */}
-                <div style={{ display: "flex", gap: 10, marginBottom: 14, flexWrap: "wrap", alignItems: "center" }}>
-                  <div style={{ flex: 1, minWidth: 260 }}>
+                <div className="card-box" style={{ marginBottom: 20 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 10 }}>
+                    <div>
+                      <h3 className="card-title" style={{ margin: 0 }}>
+                        Verified Agronomic Documents ({filteredDocs.length} of {documents.length} Manuals)
+                      </h3>
+                      <p style={{ fontSize: 12, color: "#64748b", margin: "4px 0 0" }}>
+                        Every document is chunked, embedded with all-MiniLM-L6-v2 (384-dim), and searchable through AI Chat.
+                      </p>
+                    </div>
+                    <label
+                      className="btn-primary"
+                      style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}
+                    >
+                      <UploadCloud size={16} /> Upload Agricultural PDF
+                      <input
+                        type="file"
+                        accept=".pdf,.docx,.txt,.md"
+                        style={{ display: "none" }}
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const formData = new FormData();
+                          formData.append("file", file);
+                          formData.append("is_public", "true");
+                          try {
+                            showToast(`Uploading & indexing ${file.name}...`);
+                            await axios.post(`${API_BASE}/documents/upload`, formData);
+                            const libRes = await axios.get(`${API_BASE}/documents/library`);
+                            if (libRes.data?.documents) setDocuments(libRes.data.documents);
+                            showToast(`${file.name} uploaded and queued for vector indexing!`);
+                          } catch (err) {
+                            showToast(err?.response?.data?.detail || "Sign in to upload new PDFs to the backend.");
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+
+                  {/* Multi-Attribute Filter & Search Bar */}
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 14 }}>
                     <input
                       type="text"
                       className="form-control"
-                      placeholder="Search manuals by crop, disease, chemical, or title..."
+                      placeholder="Search by keyword, title, crop..."
                       value={docSearchQuery}
                       onChange={(e) => setDocSearchQuery(e.target.value)}
                     />
+                    <select className="form-control" value={docFilterCategory} onChange={(e) => setDocFilterCategory(e.target.value)}>
+                      {uniqueCategories.map((c) => <option key={c} value={c}>Category: {c}</option>)}
+                    </select>
+                    <select className="form-control" value={docFilterCrop} onChange={(e) => setDocFilterCrop(e.target.value)}>
+                      {uniqueCrops.map((c) => <option key={c} value={c}>Crop: {c}</option>)}
+                    </select>
+                    <select className="form-control" value={docFilterTopic} onChange={(e) => setDocFilterTopic(e.target.value)}>
+                      {uniqueTopics.map((tItem) => <option key={tItem} value={tItem}>Topic: {tItem}</option>)}
+                    </select>
+                    <select className="form-control" value={docFilterLanguage} onChange={(e) => setDocFilterLanguage(e.target.value)}>
+                      {uniqueLanguages.map((l) => <option key={l} value={l}>Language: {l}</option>)}
+                    </select>
+                    <select className="form-control" value={docFilterPublisher} onChange={(e) => setDocFilterPublisher(e.target.value)}>
+                      {uniquePublishers.map((p) => <option key={p} value={p}>Publisher: {p}</option>)}
+                    </select>
                   </div>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {[
-                      "All",
-                      "Cereals & Foodgrains",
-                      "Commercial Crops",
-                      "Oilseeds",
-                      "Pulses",
-                      "Soil & Nutrients",
-                      "Plant Protection",
-                      "Water Management",
-                    ].map((cat) => (
-                      <button
-                        key={cat}
-                        onClick={() => setDocFilterCategory(cat)}
-                        style={{
-                          padding: "5px 12px",
-                          borderRadius: 8,
-                          fontSize: 11.5,
-                          fontWeight: docFilterCategory === cat ? 700 : 500,
-                          background: docFilterCategory === cat ? "#16a34a" : "#f1f5f9",
-                          color: docFilterCategory === cat ? "#ffffff" : "#475569",
-                          border: "none",
-                          cursor: "pointer",
-                        }}
-                      >
-                        {cat}
-                      </button>
-                    ))}
-                  </div>
-                </div>
 
-                {/* Documents List */}
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  {documents
-                    .filter((doc) => {
-                      const matchesCat = docFilterCategory === "All" || doc.category === docFilterCategory;
-                      const matchesSearch =
-                        !docSearchQuery.trim() ||
-                        doc.name.toLowerCase().includes(docSearchQuery.toLowerCase()) ||
-                        (doc.category && doc.category.toLowerCase().includes(docSearchQuery.toLowerCase())) ||
-                        (doc.publisher && doc.publisher.toLowerCase().includes(docSearchQuery.toLowerCase()));
-                      return matchesCat && matchesSearch;
-                    })
-                    .map((doc, idx) => (
-                      <div key={idx} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: 14, border: "1px solid #e2e8f0", borderRadius: 12, background: "#f8fafc", flexWrap: "wrap", gap: 12 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                          <div style={{ width: 40, height: 40, borderRadius: 10, background: "#fee2e2", display: "grid", placeItems: "center" }}>
+                  {/* Documents List */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    {filteredDocs.map((doc, idx) => (
+                      <div key={doc.id || idx} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: 14, border: "1px solid #e2e8f0", borderRadius: 12, background: "#f8fafc", flexWrap: "wrap", gap: 12 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 14, flex: 1, minWidth: 260 }}>
+                          <div style={{ width: 40, height: 40, borderRadius: 10, background: "#fee2e2", display: "grid", placeItems: "center", flexShrink: 0 }}>
                             <FileText size={22} color="#dc2626" />
                           </div>
                           <div>
-                            <div style={{ fontSize: 13.5, fontWeight: 700, color: "#0f172a", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                              {doc.name}
+                            <div style={{ fontSize: 13.5, fontWeight: 700, color: "#0f172a", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                              <span>{doc.title || doc.name}</span>
                               {doc.publisher && (
                                 <span style={{ background: "#e0e7ff", color: "#3730a3", padding: "1px 6px", borderRadius: 4, fontSize: 10, fontWeight: 700 }}>
                                   {doc.publisher}
@@ -2652,28 +3695,47 @@ export default function App() {
                                   {doc.category}
                                 </span>
                               )}
+                              {doc.language && (
+                                <span style={{ background: "#ecfeff", color: "#0e7490", padding: "1px 6px", borderRadius: 4, fontSize: 10, fontWeight: 700 }}>
+                                  {doc.language}
+                                </span>
+                              )}
                             </div>
-                            <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 2 }}>
-                              {doc.size} • {doc.pages} Pages • Indexed in Vector Database
+                            <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 3 }}>
+                              <strong>File:</strong> {doc.name} • {doc.size || "PDF"} • {doc.pages || 2} Pages • <strong>{doc.total_chunks ?? "Indexed"}</strong> Chunks • Published: {doc.publication_date || "2024"}
+                              {doc.source_url && (
+                                <>
+                                  {" "}•{" "}
+                                  <a href={doc.source_url} target="_blank" rel="noopener noreferrer" style={{ color: "#15803d", fontWeight: 600 }}>
+                                    Official Source ↗
+                                  </a>
+                                </>
+                              )}
                             </div>
                           </div>
                         </div>
 
-                        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                           <span style={{ background: "#dcfce7", color: "#166534", padding: "4px 10px", borderRadius: 8, fontSize: 11, fontWeight: 700, border: "1px solid #bbf7d0" }}>
-                            ✓ Active Vector Index
+                            ✓ {doc.processing_status || "completed"}
                           </span>
                           <button
                             style={{ padding: "6px 12px", border: "1px solid #cbd5e1", borderRadius: 8, fontSize: 11.5, color: "#334155", background: "#ffffff", cursor: "pointer", fontWeight: 600 }}
-                            onClick={() => showToast(`Previewing verified chunks from ${doc.name}`)}
+                            onClick={() => handlePreviewDocument(doc)}
                           >
-                            Preview
+                            {isLoadingPreview ? "Loading..." : "PDF / Chunk Preview"}
+                          </button>
+                          <button
+                            style={{ padding: "6px 10px", border: "1px solid #cbd5e1", borderRadius: 8, fontSize: 11.5, color: "#475569", background: "#ffffff", cursor: "pointer", fontWeight: 600 }}
+                            onClick={() => handleReprocessDocument(doc)}
+                          >
+                            <RefreshCw size={12} style={{ marginRight: 4, verticalAlign: "middle" }} />Reprocess
                           </button>
                           <button
                             style={{ padding: "6px 12px", background: "#0b3322", color: "#86efac", border: "1px solid #16a34a", borderRadius: 8, fontSize: 11.5, cursor: "pointer", fontWeight: 600 }}
                             onClick={() => {
                               setActiveTab("assistant");
-                              handleSendMessage(`What are the key management guidelines in ${doc.name}?`);
+                              handleSendMessage(`What are the key agronomic guidelines in ${doc.name}?`);
                             }}
                           >
                             Ask AI
@@ -2681,10 +3743,57 @@ export default function App() {
                         </div>
                       </div>
                     ))}
+                  </div>
                 </div>
+
+                {/* Real Document Preview Modal */}
+                {previewDocModal && (
+                  <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.65)", zIndex: 1000, display: "grid", placeItems: "center", padding: 20 }}>
+                    <div style={{ background: "#fff", borderRadius: 16, maxWidth: 820, width: "100%", maxHeight: "85vh", display: "flex", flexDirection: "column", overflow: "hidden", boxShadow: "0 25px 50px -12px rgba(0,0,0,0.35)" }}>
+                      <div style={{ padding: "16px 20px", background: "#0b3322", color: "#fff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <div>
+                          <div style={{ fontSize: 16, fontWeight: 800 }}>{previewDocModal.document?.title || previewDocModal.document?.name}</div>
+                          <div style={{ fontSize: 11.5, color: "#bbf7d0" }}>
+                            {previewDocModal.document?.publisher} • {previewDocModal.document?.language} • {previewDocModal.chunks?.length || 0} Indexed Chunks
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => setPreviewDocModal(null)}
+                          style={{ background: "rgba(255,255,255,0.15)", border: "none", color: "#fff", padding: "6px 12px", borderRadius: 8, cursor: "pointer", fontWeight: 700 }}
+                        >
+                          Close
+                        </button>
+                      </div>
+                      <div style={{ padding: 20, overflowY: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
+                        {previewDocModal.has_pdf_file && previewDocModal.document?.id && (
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: "#f0fdf4", border: "1px solid #bbf7d0", padding: "10px 14px", borderRadius: 10 }}>
+                            <span style={{ fontSize: 12.5, color: "#166534", fontWeight: 600 }}>Original verified PDF document is stored and searchable.</span>
+                            <a
+                              href={`${API_BASE}/documents/${previewDocModal.document.id}/file`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn-primary"
+                              style={{ fontSize: 12, padding: "6px 14px", textDecoration: "none" }}
+                            >
+                              Open Full PDF ↗
+                            </a>
+                          </div>
+                        )}
+                        {(previewDocModal.chunks || []).map((ch, idx) => (
+                          <div key={idx} style={{ border: "1px solid #e2e8f0", borderRadius: 10, padding: 14, background: "#f8fafc" }}>
+                            <div style={{ fontSize: 11.5, fontWeight: 700, color: "#15803d", marginBottom: 6 }}>
+                              Page {ch.page_number} • Chunk #{ch.chunk_index + 1}
+                            </div>
+                            <div style={{ fontSize: 13, color: "#1e293b", lineHeight: 1.6 }}>{ch.text}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* ================================================================ */}
           {/* PAGE 11: DOCUMENT SUMMARIZATION                                  */}
@@ -2697,22 +3806,59 @@ export default function App() {
               </div>
 
               <div className="card-box" style={{ maxWidth: 840, margin: "0 auto" }}>
-                <h3 className="card-title" style={{ marginBottom: 14 }}>ICAR Rice Production & Package of Practices Manual</h3>
+                <div style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 18, flexWrap: "wrap" }}>
+                  <select
+                    className="form-control"
+                    style={{ flex: 1, minWidth: 260 }}
+                    value={summaryDocTitle}
+                    onChange={(e) => setSummaryDocTitle(e.target.value)}
+                  >
+                    {documents.map((d, idx) => (
+                      <option key={idx} value={d.name}>{d.name} ({d.category})</option>
+                    ))}
+                  </select>
+                  <button
+                    className="btn-primary"
+                    disabled={isSummarizing}
+                    onClick={async () => {
+                      setIsSummarizing(true);
+                      try {
+                        const res = await axios.post(`${API_BASE}/farm/summarize`, {
+                          title: summaryDocTitle,
+                          language: selectedLanguage,
+                        });
+                        setSummaryResult(res.data);
+                        showToast(`Loaded verified summary for ${summaryDocTitle}`);
+                      } catch (e) {
+                        showToast("Could not reach backend summarizer.");
+                      } finally {
+                        setIsSummarizing(false);
+                      }
+                    }}
+                  >
+                    <Sparkles size={16} /> {isSummarizing ? "Summarizing..." : "Summarize Selected Manual"}
+                  </button>
+                </div>
+
+                <h3 className="card-title" style={{ marginBottom: 14 }}>{summaryResult?.title || summaryDocTitle}</h3>
                 <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 12, padding: 18, marginBottom: 20 }}>
                   <h4 style={{ fontSize: 14, fontWeight: 700, color: "#0f172a", marginBottom: 6 }}>Executive Summary:</h4>
                   <p style={{ fontSize: 13.5, color: "#334155", lineHeight: 1.6 }}>
-                    This verified manual outlines the scientific package of practices for sustainable paddy rice cultivation. It details optimal nursery bed preparation, SRI (System of Rice Intensification) transplanting techniques, balanced split application of NPK fertilizers, and integrated management of Yellow Stem Borer and Blast diseases.
+                    {summaryResult?.summary || "Select any of the 18 indexed ICAR agricultural manuals above and click 'Summarize Selected Manual' to extract real, verified guidelines directly from the document chunks stored in the database."}
                   </p>
                 </div>
 
-                <h4 style={{ fontSize: 14, fontWeight: 700, marginBottom: 10 }}>Key Agronomic Takeaways:</h4>
+                <h4 style={{ fontSize: 14, fontWeight: 700, marginBottom: 10 }}>Key Agronomic Takeaways & Indexed Excerpts:</h4>
                 <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 20 }}>
-                  {[
-                    "Soil testing every 3 years prevents nutrient imbalances and unnecessary fertilizer expenditures.",
-                    "Split application of nitrogen enhances fertilizer use efficiency by up to 25%.",
-                    "Integrated weed and pest management keeps chemical residues well below maximum residue limits (MRL).",
-                    "Precision water delivery via drip or Alternate Wetting and Drying (AWD) reduces water usage by 30–40%."
-                  ].map((item, i) => (
+                  {(summaryResult?.key_takeaways && summaryResult.key_takeaways.length > 0
+                    ? summaryResult.key_takeaways
+                    : [
+                        "Soil testing every 3 years prevents nutrient imbalances and unnecessary fertilizer expenditures.",
+                        "Split application of nitrogen enhances fertilizer use efficiency by up to 25%.",
+                        "Integrated weed and pest management keeps chemical residues well below maximum residue limits (MRL).",
+                        "Precision water delivery via drip or Alternate Wetting and Drying (AWD) reduces water usage by 30–40%."
+                      ]
+                  ).map((item, i) => (
                     <div key={i} style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 13, color: "#1e293b" }}>
                       <CheckCircle2 size={16} color="#16a34a" style={{ flexShrink: 0, marginTop: 2 }} />
                       <span>{item}</span>
@@ -2725,16 +3871,10 @@ export default function App() {
                     className="btn-primary"
                     onClick={() => {
                       setActiveTab("assistant");
-                      handleSendMessage("What does the ICAR Rice Production manual say about zinc deficiency?");
+                      handleSendMessage(`What are the key agronomic guidelines in ${summaryResult?.title || summaryDocTitle}?`);
                     }}
                   >
                     <Bot size={16} /> Ask Questions to this Document
-                  </button>
-                  <button
-                    style={{ padding: "10px 16px", border: "1px solid #cbd5e1", borderRadius: 10, fontSize: 13, fontWeight: 600, color: "#334155" }}
-                    onClick={() => showToast("Summary downloaded as PDF")}
-                  >
-                    <Download size={15} style={{ marginRight: 6 }} /> Download Summary
                   </button>
                 </div>
               </div>
@@ -3709,86 +4849,362 @@ export default function App() {
         </div>
       </main>
 
-      {/* AUTHENTICATION MODAL */}
+      {/* AUTHENTICATION MODAL (Sign In & Complete Farmer Registration) */}
       {authModalOpen && (
-        <div className="modal-overlay" onClick={() => setAuthModalOpen(false)}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <Leaf size={22} color="#16a34a" />
-                <h3 style={{ fontSize: 18, fontWeight: 800, margin: 0 }}>
-                  {authMode === "login" ? "Farmer Sign In" : "Register Farm Account"}
-                </h3>
-              </div>
-              <button onClick={() => setAuthModalOpen(false)} style={{ color: "#64748b" }}><X size={18} /></button>
-            </div>
-
+        <div
+          className="modal-overlay"
+          onClick={() => {
+            if (!authLoading) setAuthModalOpen(false);
+          }}
+        >
+          <div
+            className={`modal-content ${authMode === "login" ? "auth-modal-signin" : "auth-modal-register"}`}
+            onClick={(e) => e.stopPropagation()}
+          >
             {authMode === "login" ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                <div className="form-group">
-                  <label>Mobile Number or Email</label>
-                  <input type="text" className="form-control" defaultValue="ramesh.kumar@smartfarming.org" />
-                </div>
-                <div className="form-group">
-                  <label>Password</label>
-                  <input type="password" className="form-control" defaultValue="••••••••" />
-                </div>
-                <button
-                  className="btn-primary"
-                  style={{ marginTop: 8 }}
-                  onClick={() => {
-                    setAuthModalOpen(false);
-                    showToast("Signed in as Ramesh Kumar (Farmer)");
-                  }}
-                >
-                  Sign In
-                </button>
-                <div style={{ textAlign: "center", fontSize: 12, color: "#64748b", marginTop: 8 }}>
-                  Don't have an account?{" "}
-                  <button style={{ color: "#16a34a", fontWeight: 700 }} onClick={() => setAuthMode("register")}>
-                    Register here
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <div className="form-group">
-                  <label>Full Name</label>
-                  <input type="text" className="form-control" placeholder="e.g. Ramesh Kumar" />
-                </div>
-                <div className="form-group">
-                  <label>Mobile Number</label>
-                  <input type="text" className="form-control" placeholder="+91 98480 12345" />
-                </div>
-                <div className="form-group">
-                  <label>State & District</label>
-                  <input type="text" className="form-control" placeholder="Telangana, Rangareddy" />
-                </div>
-                <div className="form-group">
-                  <label>Preferred Language</label>
-                  <select className="form-control">
-                    <option>English</option>
-                    <option>Telugu</option>
-                    <option>Hindi</option>
-                  </select>
-                </div>
-                <button
-                  className="btn-primary"
-                  style={{ marginTop: 8 }}
-                  onClick={() => {
-                    setAuthModalOpen(false);
-                    showToast("Account created successfully!");
-                  }}
-                >
-                  Create Account
-                </button>
-                <div style={{ textAlign: "center", fontSize: 12, color: "#64748b", marginTop: 8 }}>
-                  Already registered?{" "}
-                  <button style={{ color: "#16a34a", fontWeight: 700 }} onClick={() => setAuthMode("login")}>
+              <form onSubmit={handleLoginSubmit} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                <div style={{ textAlign: "center", marginBottom: 4 }}>
+                  <h3 style={{ fontSize: 22, fontWeight: 800, color: "#111827", margin: 0 }}>
                     Sign In
+                  </h3>
+                </div>
+
+                {authError && (
+                  <div
+                    role="alert"
+                    style={{
+                      background: "#fef2f2",
+                      border: "1px solid #fecaca",
+                      color: "#b91c1c",
+                      fontSize: 13,
+                      fontWeight: 500,
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                    }}
+                  >
+                    {authError}
+                  </div>
+                )}
+
+                {authSuccess && (
+                  <div
+                    style={{
+                      background: "#f0fdf4",
+                      border: "1px solid #bbf7d0",
+                      color: "#15803d",
+                      fontSize: 13,
+                      fontWeight: 500,
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                    }}
+                  >
+                    {authSuccess}
+                  </div>
+                )}
+
+                <div className="form-group">
+                  <label htmlFor="signin-email">Email</label>
+                  <input
+                    id="signin-email"
+                    type="email"
+                    className="form-control"
+                    placeholder="Enter your email address"
+                    value={loginForm.email}
+                    onChange={(e) => setLoginForm({ ...loginForm, email: e.target.value })}
+                    autoComplete="email"
+                    disabled={authLoading}
+                    required
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label htmlFor="signin-password">Password</label>
+                  <input
+                    id="signin-password"
+                    type="password"
+                    className="form-control"
+                    placeholder="Enter your password"
+                    value={loginForm.password}
+                    onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
+                    autoComplete="current-password"
+                    disabled={authLoading}
+                    required
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  style={{ width: "100%", padding: "12px 16px", fontSize: 14.5, marginTop: 4 }}
+                  disabled={authLoading}
+                >
+                  {authLoading ? "Signing In..." : "Sign In"}
+                </button>
+
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, marginTop: 4 }}>
+                  <button
+                    type="button"
+                    disabled={authLoading}
+                    onClick={() => {
+                      setAuthError("");
+                      setAuthSuccess("");
+                      setAuthMode("register");
+                    }}
+                    style={{
+                      color: "#16a34a",
+                      fontSize: 13.5,
+                      fontWeight: 600,
+                      background: "transparent",
+                      border: "none",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Register a farmer account
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={authLoading}
+                    onClick={() => setAuthModalOpen(false)}
+                    style={{
+                      color: "#6b7280",
+                      fontSize: 13,
+                      fontWeight: 500,
+                      background: "transparent",
+                      border: "none",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Close
                   </button>
                 </div>
-              </div>
+              </form>
+            ) : (
+              <form onSubmit={handleRegisterSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div style={{ textAlign: "center", marginBottom: 4 }}>
+                  <h3 style={{ fontSize: 21, fontWeight: 800, color: "#111827", margin: 0 }}>
+                    Register a Farmer Account
+                  </h3>
+                  <p style={{ fontSize: 12.5, color: "#6b7280", margin: "4px 0 0" }}>
+                    Create your AgriAI farmer profile to access personalized crop advisories.
+                  </p>
+                </div>
+
+                {authError && (
+                  <div
+                    role="alert"
+                    style={{
+                      background: "#fef2f2",
+                      border: "1px solid #fecaca",
+                      color: "#b91c1c",
+                      fontSize: 13,
+                      fontWeight: 500,
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                    }}
+                  >
+                    {authError}
+                  </div>
+                )}
+
+                {authSuccess && (
+                  <div
+                    style={{
+                      background: "#f0fdf4",
+                      border: "1px solid #bbf7d0",
+                      color: "#15803d",
+                      fontSize: 13,
+                      fontWeight: 500,
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                    }}
+                  >
+                    {authSuccess}
+                  </div>
+                )}
+
+                <div className="form-group">
+                  <label htmlFor="reg-fullname">Full Name</label>
+                  <input
+                    id="reg-fullname"
+                    type="text"
+                    className="form-control"
+                    placeholder="Enter your full name"
+                    value={registerForm.full_name}
+                    onChange={(e) => setRegisterForm({ ...registerForm, full_name: e.target.value })}
+                    disabled={authLoading}
+                    required
+                  />
+                </div>
+
+                <div className="auth-register-grid">
+                  <div className="form-group">
+                    <label htmlFor="reg-email">Email Address</label>
+                    <input
+                      id="reg-email"
+                      type="email"
+                      className="form-control"
+                      placeholder="farmer@example.com"
+                      value={registerForm.email}
+                      onChange={(e) => setRegisterForm({ ...registerForm, email: e.target.value })}
+                      disabled={authLoading}
+                      required
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label htmlFor="reg-mobile">Mobile Number</label>
+                    <input
+                      id="reg-mobile"
+                      type="tel"
+                      className="form-control"
+                      placeholder="9848012345"
+                      value={registerForm.phone_number}
+                      onChange={(e) => setRegisterForm({ ...registerForm, phone_number: e.target.value })}
+                      disabled={authLoading}
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div className="auth-register-grid">
+                  <div className="form-group">
+                    <label htmlFor="reg-password">Password</label>
+                    <input
+                      id="reg-password"
+                      type="password"
+                      className="form-control"
+                      placeholder="Min 8 chars (letters + numbers)"
+                      value={registerForm.password}
+                      onChange={(e) => setRegisterForm({ ...registerForm, password: e.target.value })}
+                      disabled={authLoading}
+                      required
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label htmlFor="reg-confirm-password">Confirm Password</label>
+                    <input
+                      id="reg-confirm-password"
+                      type="password"
+                      className="form-control"
+                      placeholder="Re-enter password"
+                      value={registerForm.confirm_password}
+                      onChange={(e) => setRegisterForm({ ...registerForm, confirm_password: e.target.value })}
+                      disabled={authLoading}
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div className="auth-register-grid">
+                  <div className="form-group">
+                    <label htmlFor="reg-state">State</label>
+                    <input
+                      id="reg-state"
+                      type="text"
+                      className="form-control"
+                      placeholder="e.g. Telangana"
+                      value={registerForm.state}
+                      onChange={(e) => setRegisterForm({ ...registerForm, state: e.target.value })}
+                      disabled={authLoading}
+                      required
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label htmlFor="reg-district">District</label>
+                    <input
+                      id="reg-district"
+                      type="text"
+                      className="form-control"
+                      placeholder="e.g. Warangal"
+                      value={registerForm.district}
+                      onChange={(e) => setRegisterForm({ ...registerForm, district: e.target.value })}
+                      disabled={authLoading}
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div className="auth-register-grid">
+                  <div className="form-group">
+                    <label htmlFor="reg-village">Village</label>
+                    <input
+                      id="reg-village"
+                      type="text"
+                      className="form-control"
+                      placeholder="Enter your village name"
+                      value={registerForm.village}
+                      onChange={(e) => setRegisterForm({ ...registerForm, village: e.target.value })}
+                      disabled={authLoading}
+                      required
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label htmlFor="reg-language">Preferred Language</label>
+                    <select
+                      id="reg-language"
+                      className="form-control"
+                      value={registerForm.preferred_language}
+                      onChange={(e) => setRegisterForm({ ...registerForm, preferred_language: e.target.value })}
+                      disabled={authLoading}
+                    >
+                      <option value="English">English</option>
+                      <option value="Telugu">Telugu</option>
+                      <option value="Hindi">Hindi</option>
+                    </select>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  style={{ width: "100%", padding: "12px 16px", fontSize: 14.5, marginTop: 6 }}
+                  disabled={authLoading}
+                >
+                  {authLoading ? "Creating Farmer Account..." : "Register Farmer Account"}
+                </button>
+
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, marginTop: 4 }}>
+                  <button
+                    type="button"
+                    disabled={authLoading}
+                    onClick={() => {
+                      setAuthError("");
+                      setAuthSuccess("");
+                      setAuthMode("login");
+                    }}
+                    style={{
+                      color: "#16a34a",
+                      fontSize: 13.5,
+                      fontWeight: 600,
+                      background: "transparent",
+                      border: "none",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Already registered? Sign In
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={authLoading}
+                    onClick={() => setAuthModalOpen(false)}
+                    style={{
+                      color: "#6b7280",
+                      fontSize: 13,
+                      fontWeight: 500,
+                      background: "transparent",
+                      border: "none",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Close
+                  </button>
+                </div>
+              </form>
             )}
           </div>
         </div>

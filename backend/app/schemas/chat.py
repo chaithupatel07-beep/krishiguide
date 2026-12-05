@@ -22,6 +22,7 @@ class FrontendQueryRequest(BaseModel):
     question: str = Field(..., min_length=2, max_length=2000)
     language: Optional[str] = "English"
     conversation_id: Optional[int] = None
+    crop: Optional[str] = None
 
 
 class ChatMessageResponse(BaseModel):
@@ -89,4 +90,13 @@ class FrontendQueryResponse(BaseModel):
     answer: str
     sources: List[Union[str, MessageSourceItem, Dict[str, Any]]]
     conversation_id: Optional[int] = None
+    intent: Optional[str] = None
+    detected_crop: Optional[str] = None
+    language: Optional[str] = None
+    generation_mode: Optional[str] = None
+    llm_model: Optional[str] = None
+    context_found: bool = True
+    followups: List[str] = []
+    matched_qa_id: Optional[str] = None
+    reference_answer: Optional[str] = None
 

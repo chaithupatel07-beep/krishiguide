@@ -322,80 +322,28 @@ class FarmService:
     @staticmethod
     def recommend_crops(data: Optional[Dict[str, Any]] = None, **kwargs) -> List[Dict[str, Any]]:
         """
-        Computes grounded crop suitability rankings based on soil chemistry,
-        climate parameters, seasonal calendar, and local agro-climatic conditions.
-        Accepts dictionary or keyword arguments.
+        Delegates crop suitability calculation to the dynamic AgronomyService scoring engine.
         """
+        from app.services.agronomy_service import AgronomyService
         params = dict(data or {})
         params.update(kwargs)
-
-        soil_type = str(params.get("soil_type") or "Loamy").lower()
-        ph = float(params.get("soil_ph") or 6.8)
-        nitrogen = float(params.get("nitrogen") or 140)
-        rainfall = float(params.get("rainfall") or 850)
-
-        recommendations = []
-        if ph >= 5.5 and ph <= 7.8 and rainfall >= 600:
-            recommendations.append({
-                "name": "Rice (Paddy)",
-                "profitability": "High Profitability",
-                "suitability": "Good for your region",
-                "duration": "120–140 days",
-                "water_requirement": "High (900–1200 mm)",
-                "soil_compatibility": "Clay / Clay loam / Heavy alluvial soils with high water retention",
-                "yield_potential": "25–30 quintals/acre",
-                "expected_yield": "25–30 quintals/acre",
-                "key_varieties": "BPT-5204 (Samba Mahsuri), MTU-1010, RNR-15048 (Telangana Sona)",
-                "fertilizer_plan": "100:50:50 kg N:P2O5:K2O per ha with 25 kg Zinc Sulphate at transplanting",
-                "source": "ICAR Rice Production Manual & Directorate of Rice Research",
-            })
-
-        if ph >= 6.0 and ph <= 7.5:
-            recommendations.append({
-                "name": "Maize (Corn)",
-                "profitability": "Moderate Profitability",
-                "suitability": "Suitable for summer & kharif",
-                "duration": "95–115 days",
-                "water_requirement": "Moderate (450–600 mm)",
-                "soil_compatibility": "Well-drained deep loamy and red sandy loam soils",
-                "yield_potential": "28–35 quintals/acre",
-                "expected_yield": "28–35 quintals/acre",
-                "key_varieties": "DHM-117, Pioneer 3396, Bio-9681",
-                "fertilizer_plan": "120:60:40 kg N:P2O5:K2O per ha in 3 split applications",
-                "source": "ICAR-Indian Institute of Maize Research",
-            })
-
-        if ph >= 6.0 and ph <= 7.8:
-            recommendations.append({
-                "name": "Groundnut (Peanut)",
-                "profitability": "Good Profitability",
-                "suitability": "Low water requirement",
-                "duration": "105–120 days",
-                "water_requirement": "Low–Moderate (400–500 mm)",
-                "soil_compatibility": "Sandy loam, red loam, and well-aerated light soils for pod development",
-                "yield_potential": "10–14 quintals/acre",
-                "expected_yield": "10–14 quintals/acre",
-                "key_varieties": "Kadiri-6, TAG-24, K-9, Dharani",
-                "fertilizer_plan": "20:40:40 kg N:P2O5:K2O per ha with 200 kg Gypsum at flowering (45 DAS)",
-                "source": "ICAR-Directorate of Groundnut Research",
-            })
-
-        if "black" in soil_type or "clay" in soil_type:
-            recommendations.append({
-                "name": "Cotton",
-                "profitability": "High Profitability",
-                "suitability": "Ideal for deep black soils",
-                "duration": "150–170 days",
-                "water_requirement": "Moderate (550–700 mm)",
-                "soil_compatibility": "Deep black cotton soils (Vertisols) with good moisture retention",
-                "yield_potential": "12–16 quintals/acre",
-                "expected_yield": "12–16 quintals/acre",
-                "key_varieties": "Bt-Cotton Hybrids, Mallika, Bunny",
-                "fertilizer_plan": "120:60:60 kg N:P2O5:K2O per ha with micronutrient foliar spray",
-                "source": "Central Institute for Cotton Research (CICR)",
-            })
-
-        return recommendations
+        result = AgronomyService.recommend_crops_dynamic(
+            soil_type=params.get("soil_type") or "Loamy",
+            soil_ph=float(params["soil_ph"]) if params.get("soil_ph") is not None else 6.8,
+            season=params.get("season") or "Kharif",
+            rainfall=float(params["rainfall"]) if params.get("rainfall") is not None else 750.0,
+            temperature=float(params["temperature"]) if params.get("temperature") is not None else 28.0,
+            water_availability=params.get("water_availability") or "Moderate",
+            irrigation_method=params.get("irrigation_method") or "Surface / Canal",
+            nitrogen=float(params["nitrogen"]) if params.get("nitrogen") is not None else None,
+            phosphorus=float(params["phosphorus"]) if params.get("phosphorus") is not None else None,
+            potassium=float(params["potassium"]) if params.get("potassium") is not None else None,
+            land_size=float(params.get("land_size") or 2.0),
+            location=params.get("location") or "Telangana",
+            previous_crop=params.get("previous_crop"),
+            language=params.get("language") or "English",
+        )
+        return result.get("recommendations", [])
 
     # ---------------------------------------------------------
     # 6. Fertilizer Guidance Engine

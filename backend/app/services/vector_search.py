@@ -21,6 +21,7 @@ class VectorSearchService:
         threshold: Optional[float] = None,
         category: Optional[str] = None,
         crop: Optional[str] = None,
+        preferred_language: str = "English",
     ) -> List[Dict[str, Any]]:
         """
         1. Validates farmer query.
@@ -68,32 +69,52 @@ class VectorSearchService:
         # 2. Encode farmer query
         query_vector = EmbeddingService.embed_text(query.strip())
 
-        # 3. Dense semantic search
-        semantic_hits = await vector_store.search_pgvector(
-            db=db,
-            query_vector=query_vector,
-            limit=top_k * 2,  # fetch broader candidate pool for hybrid re-ranking
-            score_threshold=sim_threshold * 0.8,
-            allowed_doc_ids=allowed_ids if allowed_ids else None,
-        )
+        # 3. Dense semantic search (prefer Qdrant when VECTOR_DB_TYPE == 'qdrant', else pgvector/SQL)
+        semantic_hits: List[Dict[str, Any]] = []
+        dense_limit = max(top_k * 8, 36)
+        dense_thresh = min(0.10, sim_threshold * 0.5)
+
+        if settings.VECTOR_DB_TYPE.lower() == "qdrant" and vector_store.is_qdrant_active():
+            if vector_store.get_collection_count() == 0:
+                await vector_store.sync_from_database(db)
+            semantic_hits = vector_store.search_chunks(
+                query_vector=query_vector,
+                limit=dense_limit,
+                score_threshold=dense_thresh,
+                allowed_doc_ids=allowed_ids if allowed_ids else None,
+            )
+
+        if not semantic_hits:
+            semantic_hits = await vector_store.search_pgvector(
+                db=db,
+                query_vector=query_vector,
+                limit=dense_limit,
+                score_threshold=dense_thresh,
+                allowed_doc_ids=allowed_ids if allowed_ids else None,
+            )
 
         # 4. Hybrid Search Fusion if enabled
-        if settings.RAG_HYBRID_SEARCH and semantic_hits:
-            # Query candidate chunks text from DB for accurate BM25 corpus
+        if settings.RAG_HYBRID_SEARCH and (semantic_hits or accessible_docs):
+            # Query accessible candidate chunks from DB for accurate BM25 + metadata scoring
             candidate_chunks = []
             try:
-                chunk_ids = [h.get("chunk_id") for h in semantic_hits if h.get("chunk_id")]
-                if chunk_ids:
-                    c_stmt = select(DocumentChunk).where(DocumentChunk.id.in_(chunk_ids))
-                    c_res = await db.execute(c_stmt)
-                    for c_obj in c_res.scalars().all():
-                        candidate_chunks.append({
-                            "document_id": c_obj.document_id,
-                            "chunk_index": c_obj.chunk_index,
-                            "chunk_text": c_obj.chunk_text,
-                            "page_number": c_obj.page_number,
-                            "meta_info": c_obj.meta_info or {},
-                        })
+                c_stmt = select(DocumentChunk, Document.document_name).join(
+                    Document, Document.id == DocumentChunk.document_id
+                )
+                if allowed_ids is not None:
+                    c_stmt = c_stmt.where(DocumentChunk.document_id.in_(allowed_ids))
+                c_res = await db.execute(c_stmt)
+                for c_obj, d_name in c_res.all():
+                    candidate_chunks.append({
+                        "chunk_id": c_obj.id,
+                        "document_id": c_obj.document_id,
+                        "document_name": d_name,
+                        "chunk_index": c_obj.chunk_index,
+                        "chunk_text": c_obj.chunk_text,
+                        "text": c_obj.chunk_text,
+                        "page_number": c_obj.page_number,
+                        "meta_info": c_obj.meta_info or {},
+                    })
             except Exception as e:
                 logger.debug(f"Candidate chunks DB lookup: {e}")
 
@@ -104,11 +125,13 @@ class VectorSearchService:
                 semantic_hits=semantic_hits,
                 all_candidate_chunks=candidate_chunks,
                 query=query.strip(),
-                semantic_weight=0.70,
-                lexical_weight=0.30,
+                semantic_weight=0.65,
+                lexical_weight=0.35,
                 top_k=top_k,
                 threshold=sim_threshold,
-                category_filter=category or crop,
+                category_filter=category,
+                crop_filter=crop,
+                preferred_language=preferred_language,
             )
         else:
             final_results = semantic_hits[:top_k]

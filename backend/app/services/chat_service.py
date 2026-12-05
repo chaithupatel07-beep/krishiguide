@@ -156,7 +156,11 @@ class ChatService:
             "answer": assistant_msg.content,
             "sources": persisted_sources,
             "context_found": rag_result.get("context_found", False),
-            "language": language,
+            "language": rag_result.get("language", language),
+            "intent": rag_result.get("intent"),
+            "detected_crop": rag_result.get("detected_crop"),
+            "generation_mode": rag_result.get("generation_mode"),
+            "llm_model": rag_result.get("llm_model"),
             "created_at": assistant_msg.created_at,
         }
 

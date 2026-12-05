@@ -19,25 +19,159 @@ class VectorStoreService:
     def __init__(self):
         self.collection_name = settings.QDRANT_COLLECTION
         self.client = None
+        self.backend_mode = "python_cosine"
+        self.last_error: Optional[str] = None
         self._memory_vectors: Dict[str, Dict[str, Any]] = {}
+        self._init_client()
 
-        if QdrantClient is not None:
-            try:
-                self.client = QdrantClient(
-                    url=settings.QDRANT_URL,
-                    api_key=settings.QDRANT_API_KEY or None,
-                    timeout=1.0,
-                    check_compatibility=False,
-                )
+    def _init_client(self) -> None:
+        if QdrantClient is None:
+            self.last_error = "qdrant-client package not installed"
+            return
+
+        # 1. Try external Qdrant HTTP/gRPC server if configured/running
+        try:
+            remote_client = QdrantClient(
+                url=settings.QDRANT_URL,
+                api_key=settings.QDRANT_API_KEY or None,
+                timeout=1.5,
+                check_compatibility=False,
+            )
+            remote_client.get_collections()
+            self.client = remote_client
+            self.backend_mode = "qdrant_server"
+            self.last_error = None
+            self._ensure_collection()
+            logger.info(f"Connected to Qdrant server at {settings.QDRANT_URL} (collection={self.collection_name}).")
+            return
+        except Exception as e:
+            logger.info(f"Qdrant HTTP server unavailable ({type(e).__name__}). Trying persistent local Qdrant storage.")
+
+        # 2. Try persistent local disk-backed Qdrant storage (survives restarts without Docker)
+        try:
+            local_path = getattr(settings, "QDRANT_LOCAL_PATH", None)
+            if local_path:
+                import os
+                os.makedirs(local_path, exist_ok=True)
+                local_client = QdrantClient(path=local_path)
+                local_client.get_collections()
+                self.client = local_client
+                self.backend_mode = "qdrant_local_persistent"
+                self.last_error = None
                 self._ensure_collection()
-            except Exception as e:
-                logger.info(f"Qdrant server unavailable ({e}). Initializing embedded vector memory store.")
-                try:
-                    self.client = QdrantClient(":memory:")
-                    self._ensure_collection()
-                except Exception as inner_e:
-                    logger.warning(f"In-memory Qdrant init failed: {inner_e}. Using Python cosine engine.")
-                    self.client = None
+                logger.info(f"Initialized persistent local Qdrant store at '{local_path}' (collection={self.collection_name}).")
+                return
+        except Exception as local_e:
+            logger.info(f"Local persistent Qdrant lock/init notice ({type(local_e).__name__}). Initializing embedded Qdrant memory store.")
+
+        # 3. Embedded in-memory Qdrant fallback
+        try:
+            mem_client = QdrantClient(":memory:")
+            self.client = mem_client
+            self.backend_mode = "qdrant_memory"
+            self.last_error = None
+            self._ensure_collection()
+            logger.info(f"Initialized in-memory Qdrant store (collection={self.collection_name}).")
+        except Exception as inner_e:
+            self.backend_mode = "python_cosine"
+            self.last_error = f"Qdrant init failed: {inner_e}"
+            logger.warning(f"In-memory Qdrant init failed: {inner_e}. Using Python cosine engine.")
+            self.client = None
+
+    def is_qdrant_active(self) -> bool:
+        return self.client is not None
+
+    def get_collection_count(self) -> int:
+        if not self.client:
+            return len(self._memory_vectors)
+        try:
+            info = self.client.get_collection(self.collection_name)
+            return int(getattr(info, "points_count", 0) or 0)
+        except Exception:
+            try:
+                cnt = self.client.count(collection_name=self.collection_name)
+                return int(getattr(cnt, "count", 0) or 0)
+            except Exception:
+                return 0
+
+    def get_status_snapshot(self) -> Dict[str, Any]:
+        pts = self.get_collection_count()
+        return {
+            "provider": "Qdrant Vector Database",
+            "mode": self.backend_mode,
+            "status": "active" if (self.client is not None and pts > 0) else ("initialized_empty" if self.client is not None else "fallback"),
+            "connected": self.client is not None,
+            "collection": self.collection_name,
+            "vector_count": pts,
+            "url": settings.QDRANT_URL if self.backend_mode == "qdrant_server" else getattr(settings, "QDRANT_LOCAL_PATH", ":memory:"),
+            "last_error": self.last_error,
+        }
+
+    def close(self) -> None:
+        if self.client is not None:
+            try:
+                self.client.close()
+            except Exception:
+                pass
+
+    async def sync_from_database(self, db: AsyncSession, force: bool = False) -> int:
+        """
+        Ensures Qdrant vector index stays synchronized with all completed document_chunks
+        stored in SQLAlchemy DB (PostgreSQL/SQLite).
+        """
+        if not self.client or not qmodels:
+            return 0
+
+        from app.models.document import Document, DocumentChunk
+        stmt = select(
+            DocumentChunk.id,
+            DocumentChunk.document_id,
+            DocumentChunk.chunk_index,
+            DocumentChunk.chunk_text,
+            DocumentChunk.page_number,
+            DocumentChunk.embedding,
+            DocumentChunk.meta_info,
+            DocumentChunk.vector_reference,
+            Document.document_name,
+        ).join(Document, Document.id == DocumentChunk.document_id).where(
+            Document.processing_status == "completed",
+            DocumentChunk.embedding.is_not(None),
+        )
+        rows = (await db.execute(stmt)).all()
+        if not rows:
+            return 0
+
+        existing_pts = self.get_collection_count()
+        if not force and existing_pts >= len(rows):
+            return existing_pts
+
+        chunks_payload = []
+        for cid, doc_id, cidx, ctext, pnum, emb, minfo, vref, dname in rows:
+            if not emb:
+                continue
+            pid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"agriai-chunk-{cid}"))
+            vec = [float(x) for x in emb]
+            chunks_payload.append({
+                "point_id": pid,
+                "vector": vec,
+                "payload": {
+                    "chunk_id": cid,
+                    "document_id": doc_id,
+                    "document_name": dname or "Agricultural Manual",
+                    "chunk_index": cidx,
+                    "page_number": pnum or 1,
+                    "text": ctext or "",
+                    "meta_info": minfo or {},
+                },
+            })
+
+        # Upsert in clean batches of 64
+        for start in range(0, len(chunks_payload), 64):
+            self.upsert_chunks(chunks_payload[start : start + 64])
+
+        final_cnt = self.get_collection_count()
+        logger.info(f"Synchronized {len(chunks_payload)} chunks into Qdrant ({self.backend_mode}, points={final_cnt}).")
+        return final_cnt
 
     def _ensure_collection(self) -> None:
         """Ensures the vector collection exists in Qdrant with 384 dimensions and Cosine distance."""
@@ -167,6 +301,7 @@ class VectorStoreService:
                         "page_number": point.payload.get("page_number", 1),
                         "text": point.payload.get("text") or point.payload.get("chunk_text") or "",
                         "document_name": point.payload.get("document_name", "Agricultural Manual"),
+                        "meta_info": point.payload.get("meta_info") or {},
                     })
                 if scored_chunks:
                     return scored_chunks
@@ -201,6 +336,7 @@ class VectorStoreService:
                     "page_number": payload.get("page_number", 1),
                     "text": payload.get("text") or payload.get("chunk_text") or "",
                     "document_name": payload.get("document_name", "Agricultural Manual"),
+                    "meta_info": payload.get("meta_info") or {},
                 })
 
         scored.sort(key=lambda x: x["score"], reverse=True)

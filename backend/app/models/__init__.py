@@ -14,6 +14,7 @@ from app.models.notification import Notification
 from app.models.feedback import Feedback
 from app.models.audit import AuditLog
 from app.models.farm_records import SavedAnswer, CropRecommendationHistory, AlertNotification
+from app.models.agricultural_qa import AgriculturalQA, QAFollowup, QADocumentMapping
 
 __all__ = [
     "User",
@@ -37,4 +38,7 @@ __all__ = [
     "SavedAnswer",
     "CropRecommendationHistory",
     "AlertNotification",
+    "AgriculturalQA",
+    "QAFollowup",
+    "QADocumentMapping",
 ]

@@ -1172,9 +1172,10 @@ button {
 }
 
 .form-control {
+  width: 100%;
   border: 1px solid #d1d5db;
   border-radius: 10px;
-  padding: 9px 12px;
+  padding: 10px 12px;
   font-size: 13.5px;
   color: #111827;
   outline: none;
@@ -1207,28 +1208,61 @@ button {
   transform: translateY(-1px);
 }
 
+.btn-primary:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  transform: none;
+}
+
 /* Modal Dialog */
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   z-index: 100;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 16px;
 }
 
 .modal-content {
   background: #ffffff;
-  border-radius: 20px;
+  border-radius: 18px;
   box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
   width: 100%;
   max-width: 520px;
-  max-height: 90vh;
+  max-height: 92vh;
   overflow-y: auto;
   padding: 28px;
+}
+
+.auth-modal-signin {
+  max-width: 420px;
+  padding: 32px 28px;
+}
+
+.auth-modal-register {
+  max-width: 560px;
+  padding: 28px;
+}
+
+.auth-register-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 600px) {
+  .auth-modal-signin,
+  .auth-modal-register {
+    padding: 22px 18px;
+  }
+  .auth-register-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* Responsive Breakpoints */

@@ -1,5 +1,5 @@
 from typing import List, Optional, Any
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -7,6 +7,8 @@ from app.database.connection import get_db
 from app.core.security import decode_access_token
 from app.models.user import User
 from app.core.logging import logger
+
+AUTH_COOKIE_NAME = "agriai_access_token"
 
 oauth2_scheme = OAuth2PasswordBearer(
     tokenUrl="/api/auth/login",
@@ -21,15 +23,26 @@ oauth2_scheme_optional = OAuth2PasswordBearer(
 )
 
 
+def _extract_token(request: Request, bearer_token: Optional[str]) -> Optional[str]:
+    if bearer_token:
+        return bearer_token
+    cookie_tok = request.cookies.get(AUTH_COOKIE_NAME)
+    if cookie_tok:
+        return cookie_tok
+    return None
+
+
 async def get_optional_current_user(
+    request: Request,
     token: Optional[str] = Depends(oauth2_scheme_optional),
     db: AsyncSession = Depends(get_db),
 ) -> Optional[User]:
-    """Returns the authenticated active user if token is provided, or None if anonymous."""
-    if not token:
+    """Returns the authenticated active user if Bearer token or HttpOnly cookie is valid, or None if anonymous."""
+    resolved_token = _extract_token(request, token)
+    if not resolved_token:
         return None
 
-    payload = decode_access_token(token)
+    payload = decode_access_token(resolved_token)
     if not payload:
         return None
 
@@ -50,17 +63,22 @@ async def get_optional_current_user(
 
 
 async def get_current_user(
-    token: str = Depends(oauth2_scheme),
+    request: Request,
+    token: Optional[str] = Depends(oauth2_scheme_optional),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    """Validates JWT access token and returns the authenticated active user."""
+    """Validates JWT access token (Authorization header or HttpOnly cookie) and returns active user."""
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials or token has expired.",
         headers={"WWW-Authenticate": "Bearer"},
     )
 
-    payload = decode_access_token(token)
+    resolved_token = _extract_token(request, token)
+    if not resolved_token:
+        raise credentials_exception
+
+    payload = decode_access_token(resolved_token)
     if not payload:
         raise credentials_exception
 

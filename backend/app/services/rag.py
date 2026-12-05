@@ -6,7 +6,7 @@ from fastapi import HTTPException, status
 from app.models.farm_profile import FarmProfile
 from app.services.vector_search import VectorSearchService
 from app.services.gemini_service import gemini_service
-from app.services.security_service import SecurityService
+from app.services.query_processor import QueryProcessor
 from app.core.config import settings
 from app.core.logging import logger
 
@@ -48,12 +48,20 @@ class RAGPipeline:
         5. Sufficiency check
         6. Grounded LLM response generation with page attribution
         """
-        # 1. Security & Input Validation
-        clean_q = SecurityService.validate_and_sanitize_query(question)
+        # 1 & 2. Security validation, rate limiting, intent/crop extraction & cross-lingual query expansion
+        processed = QueryProcessor.process(
+            question=question,
+            user_id=user_id,
+            language=language,
+            explicit_crop=crop,
+        )
+        clean_q = processed["clean_question"]
+        search_q = processed["search_query"]
+        target_language = processed["language"]
+        analysis = processed["analysis"]
 
-        # 2. Rate Limiting
-        client_tag = f"user_{user_id}" if user_id > 0 else "guest_farmer"
-        SecurityService.check_rate_limit(client_tag)
+        effective_category = category or analysis.get("topic_category")
+        effective_crop = crop or analysis.get("primary_crop")
 
         top_k = limit or settings.RAG_TOP_K
         threshold = similarity_threshold or settings.RAG_SIMILARITY_THRESHOLD
@@ -75,37 +83,67 @@ class RAGPipeline:
             except Exception as e:
                 logger.debug(f"Could not load farmer profile context: {e}")
 
-        # 4. Retrieve verified agricultural chunks using Hybrid Search
+        # 3b. Guard against requests requiring live/real-time external telemetry or unsupported exotic queries
+        import re
+        lowered_q = clean_q.lower()
+        live_telemetry_patterns = (
+            "today's price", "today price", "live price", "mandi rate today", "current mandi price",
+            "tomorrow's rainfall", "tomorrow weather", "tomorrow's exact", "live weather",
+            "antarctica", "space station", "cricket world cup", "bitcoin", "quantum computing",
+        )
+        is_live_telemetry = any(pat in lowered_q for pat in live_telemetry_patterns) or bool(
+            re.search(r"\b(today'?s|live|current)\b.*\b(price|rate|weather|rainfall|forecast)\b", lowered_q)
+            or re.search(r"\btomorrow'?s?\b.*\b(weather|rainfall|forecast)\b", lowered_q)
+        )
+        if is_live_telemetry:
+            logger.info(f"RAG: Out-of-scope/live-telemetry request honestly declined: '{clean_q[:50]}'")
+            answer = INSUFFICIENT_CONTEXT_MESSAGES.get(target_language, INSUFFICIENT_CONTEXT_MESSAGES["English"])
+            return {
+                "answer": answer,
+                "sources": [],
+                "language": target_language,
+                "intent": analysis.get("intent"),
+                "detected_crop": effective_crop,
+                "context_found": False,
+                "chunks": [],
+            }
+
+        # 4. Retrieve verified agricultural chunks using Intent + Crop aware Hybrid Search
         chunks = await VectorSearchService.search_agricultural_context(
-            query=clean_q,
+            query=search_q,
             user_id=user_id,
             user_role=user_role,
             db=db,
             limit=top_k,
             threshold=threshold,
-            category=category,
-            crop=crop,
+            category=effective_category,
+            crop=effective_crop,
+            preferred_language=target_language,
         )
 
         # 5. Check if context was retrieved and sufficient
         if not chunks:
             logger.info(f"RAG: Insufficient context for question: '{clean_q[:50]}'")
-            answer = INSUFFICIENT_CONTEXT_MESSAGES.get(language, INSUFFICIENT_CONTEXT_MESSAGES["English"])
+            answer = INSUFFICIENT_CONTEXT_MESSAGES.get(target_language, INSUFFICIENT_CONTEXT_MESSAGES["English"])
             return {
                 "answer": answer,
                 "sources": [],
-                "language": language,
+                "language": target_language,
+                "intent": analysis.get("intent"),
+                "detected_crop": effective_crop,
                 "context_found": False,
                 "chunks": [],
             }
 
-        # 6. Generate grounded answer via Gemini API with fallback
-        answer = await gemini_service.generate_response(
+        # 6. Generate intent-structured grounded answer via Gemini API (or grounded synthesis fallback)
+        gen_result = await gemini_service.generate_response(
             question=clean_q,
             context_chunks=chunks,
-            language=language,
+            language=target_language,
             farmer_context=farmer_context,
+            analysis=analysis,
         )
+        answer = gen_result["text"]
 
         # 7. Compile real source citations with document name and page number
         sources: List[Dict[str, Any]] = []
@@ -130,7 +168,11 @@ class RAGPipeline:
         return {
             "answer": answer,
             "sources": sources,
-            "language": language,
+            "language": target_language,
+            "intent": analysis.get("intent"),
+            "detected_crop": effective_crop,
+            "generation_mode": gen_result.get("generation_mode"),
+            "llm_model": gen_result.get("model"),
             "context_found": True,
             "chunks": chunks,
         }

@@ -26,7 +26,10 @@ def get_embedding_model():
                 torch.set_num_interop_threads(1)
         except Exception:
             pass
-        _model_instance = SentenceTransformer(MODEL_NAME)
+        try:
+            _model_instance = SentenceTransformer(MODEL_NAME, local_files_only=True)
+        except Exception:
+            _model_instance = SentenceTransformer(MODEL_NAME)
         logger.info("SentenceTransformer model loaded successfully.")
     return _model_instance
 

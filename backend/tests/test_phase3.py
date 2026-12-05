@@ -17,7 +17,7 @@ async def test_register_farmer_success():
         "full_name": "Sita Ram",
         "email": email,
         "password": "Password123!",
-        "phone_number": "+919812345678",
+        "phone_number": f"+919{ts % 1000000000:09d}",
     }
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         response = await ac.post("/api/auth/register", json=payload)

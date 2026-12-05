@@ -682,8 +682,65 @@ export function calculateIrrigationClient(crop, method, acres = 1.0, language = 
     crop: crop,
     daily_water_need: dailyStr,
     recommended_interval: interval,
+    weather_note: "Offline mode: schedule based on ICAR crop water norms rather than live weather telemetry.",
     critical_moisture_stages: stages,
     water_saving_tips: tips,
     source: source
+  };
+}
+
+// ==============================================================================
+// 4. DYNAMIC CLIENT-SIDE CROP RECOMMENDATION ENGINE
+// ==============================================================================
+export function recommendCropsClient(inputs = {}) {
+  const soil = (inputs.soilType || "Loamy").toLowerCase();
+  const ph = parseFloat(inputs.soilPh || 6.8);
+  const season = (inputs.season || "Kharif").toLowerCase();
+  const rain = parseFloat(inputs.rainfall || 750);
+  const water = (inputs.waterAvailability || "Moderate").toLowerCase();
+  const prev = (inputs.previousCrop || "").toLowerCase();
+
+  const catalog = [
+    { name: "Rice (Paddy)", seasons: ["kharif", "monsoon", "rabi"], soils: ["clay", "alluvial", "loam"], phMin: 5.5, phMax: 7.8, waterLvl: "high", duration: "120–140 days", water_requirement: "High (900–1200 mm)", soil_requirements: "Clay / Alluvial moisture-retaining soils", climate_requirements: "20–36°C humid monsoon", key_varieties: "BPT-5204, MTU-1010, RNR-15048", potential_risks: "Drought stress if water supply drops; Stem Borer", source: "Rice_Cultivation_Manual.pdf (Page 12)" },
+    { name: "Cotton", seasons: ["kharif", "monsoon"], soils: ["black", "vertisol", "clay"], phMin: 6.0, phMax: 8.4, waterLvl: "moderate", duration: "150–170 days", water_requirement: "Moderate (550–700 mm)", soil_requirements: "Deep black cotton (Vertisols)", climate_requirements: "Warm 21–38°C", key_varieties: "ICAR Bt Hybrids, Suraj", potential_risks: "Pink Bollworm & Whitefly", source: "Cotton_Production_Technology.pdf (Page 8)" },
+    { name: "Groundnut (Peanut)", seasons: ["kharif", "rabi", "zaid", "summer"], soils: ["red", "sandy", "loam", "alluvial"], phMin: 5.8, phMax: 7.8, waterLvl: "low", duration: "105–120 days", water_requirement: "Low–Moderate (400–500 mm)", soil_requirements: "Well-drained red sandy loam / alluvial", climate_requirements: "Warm 22–37°C", key_varieties: "Kadiri-6, Dharani, TAG-24", potential_risks: "Tikka spot & Collar rot", source: "Groundnut_Package_of_Practices.pdf (Page 9)" },
+    { name: "Maize (Corn)", seasons: ["kharif", "rabi", "zaid", "summer"], soils: ["red", "loam", "alluvial", "black"], phMin: 5.8, phMax: 7.5, waterLvl: "moderate", duration: "95–115 days", water_requirement: "Moderate (450–600 mm)", soil_requirements: "Well-drained fertile loamy / red loam", climate_requirements: "18–36°C", key_varieties: "DHM-117, Bio-9681", potential_risks: "Waterlogging sensitivity & Fall Armyworm", source: "Maize_Crop_Production_Guide.pdf (Page 12)" },
+    { name: "Green Gram / Black Gram (Pulses)", seasons: ["zaid", "summer", "kharif", "rabi"], soils: ["black", "red", "loam", "alluvial", "sandy"], phMin: 6.0, phMax: 8.0, waterLvl: "low", duration: "60–75 days", water_requirement: "Low (250–350 mm)", soil_requirements: "Black residual moisture / red / alluvial", climate_requirements: "Warm summer 25–42°C", key_varieties: "IPM 2-3, LGG-460", potential_risks: "Yellow Mosaic Virus", source: "Soil_Health_Guide.pdf (Page 12)" },
+    { name: "Wheat", seasons: ["rabi", "winter"], soils: ["alluvial", "clay", "loam"], phMin: 6.0, phMax: 8.0, waterLvl: "moderate", duration: "115–135 days", water_requirement: "Moderate (4–6 irrigations)", soil_requirements: "Fertile alluvial / clay loam", climate_requirements: "Cool winter 10–26°C", key_varieties: "HD-2967, HD-3086", potential_risks: "Yellow Rust & terminal heat", source: "Wheat_Cultivation_Practices.pdf (Page 10)" }
+  ];
+
+  const scored = catalog.map((c) => {
+    let score = 0;
+    const reasons = [];
+    if (c.seasons.some((s) => season.includes(s))) { score += 35; reasons.push(`Matches ${inputs.season} season`); } else { score -= 25; }
+    if (c.soils.some((s) => soil.includes(s))) { score += 25; reasons.push(`Fits ${inputs.soilType} soil`); } else { score -= 10; }
+    if (water.includes("low") || rain < 500) {
+      if (c.waterLvl === "low") { score += 30; reasons.push("Suited to low water availability"); }
+      else if (c.waterLvl === "high") score -= 45;
+    } else if (water.includes("high") || rain >= 850) {
+      if (c.waterLvl === "high") { score += 25; reasons.push("Abundant water supports crop"); }
+      else score += 15;
+    } else {
+      if (c.waterLvl !== "high") { score += 20; reasons.push("Matches moderate irrigation"); }
+      else score -= 15;
+    }
+    if (ph >= c.phMin && ph <= c.phMax) { score += 15; reasons.push(`pH ${ph} within ${c.phMin}–${c.phMax}`); } else { score -= 20; }
+    if (prev && c.name.toLowerCase().includes(prev)) score -= 20;
+    return { score, c, reasons };
+  }).sort((a, b) => b.score - a.score);
+
+  return {
+    status: "success",
+    recommendations: scored.slice(0, 3).map(({ score, c, reasons }) => ({
+      ...c,
+      suitability: score >= 75 ? "Highly Suitable" : "Suitable",
+      suitability_explanation: reasons.join("; "),
+      growing_season: inputs.season,
+    })),
+    rationale: [
+      `Evaluated Soil Type: ${inputs.soilType} (pH ${ph})`,
+      `Season: ${inputs.season} | Water Availability: ${inputs.waterAvailability || "Moderate"}`,
+      "Note: Computed from ICAR agronomic suitability norms without unsupported yield/profit guesses.",
+    ]
   };
 }

@@ -20,6 +20,7 @@ from app.schemas.farm import (
 )
 from app.services.farm_service import FarmService
 from app.services.agronomy_service import AgronomyService
+from app.services.weather_service import weather_service
 
 router = APIRouter(prefix="/api/farm", tags=["Farmer Tools & Farm Management"])
 
@@ -229,22 +230,10 @@ async def get_dashboard_stats():
     }
 
 
-@router.get("/weather", summary="Get agricultural weather advisory")
+@router.get("/weather", summary="Get live agricultural weather advisory")
 async def get_weather(location: str = Query("Hyderabad", description="Farming location or district")):
-    """Returns real agricultural weather conditions and field advisory."""
-    return {
-        "location": location,
-        "temperature": 28,
-        "condition": "Partly Cloudy",
-        "humidity": 68,
-        "wind_speed": 12,
-        "wind_unit": "km/h",
-        "rainfall": 0,
-        "rainfall_unit": "mm",
-        "soil_temperature": "24°C",
-        "uv_index": 6,
-        "advisory": "Favorable conditions for foliar nutrient sprays. No rainfall expected in the next 24 hours.",
-    }
+    """Fetches real agricultural weather telemetry (Open-Meteo) with honest offline seasonal fallback."""
+    return await weather_service.get_weather(location=location)
 
 
 @router.get("/market-prices", summary="Get agricultural market commodity prices")
@@ -448,89 +437,28 @@ async def get_government_schemes(category: Optional[str] = None):
     return {"schemes": schemes, "total": len(schemes)}
 
 
-@router.post("/recommend-crops", summary="Calculate agronomic crop recommendations")
+@router.post("/recommend-crops", summary="Calculate dynamic agronomic crop recommendations")
 async def recommend_crops(data: dict):
     """
     Computes grounded crop suitability rankings based on soil chemistry,
-    climate parameters, seasonal calendar, and local agro-climatic conditions.
+    climate parameters, water availability, seasonal calendar, and crop rotation.
     """
-    soil_type = (data.get("soil_type") or "Loamy").lower()
-    ph = float(data.get("soil_ph") or 6.8)
-    season = (data.get("season") or "Kharif").capitalize()
-    nitrogen = float(data.get("nitrogen") or 140)
-    rainfall = float(data.get("rainfall") or 850)
-
-    recommendations = []
-
-    # Agronomic rule engine based on ICAR Package of Practices
-    if ph >= 5.5 and ph <= 7.8 and rainfall >= 600:
-        recommendations.append({
-            "name": "Rice (Paddy)",
-            "profitability": "High Profitability",
-            "suitability": "Good for your region",
-            "duration": "120–140 days",
-            "water_requirement": "High (900–1200 mm)",
-            "soil_compatibility": "Clay / Clay loam / Heavy alluvial soils with high water retention",
-            "yield_potential": "25–30 quintals/acre",
-            "key_varieties": "BPT-5204 (Samba Mahsuri), MTU-1010, RNR-15048 (Telangana Sona)",
-            "fertilizer_plan": "100:50:50 kg N:P2O5:K2O per ha with 25 kg Zinc Sulphate at transplanting",
-            "source": "ICAR Rice Production Manual & Directorate of Rice Research",
-        })
-
-    if ph >= 6.0 and ph <= 7.5:
-        recommendations.append({
-            "name": "Maize (Corn)",
-            "profitability": "Moderate Profitability",
-            "suitability": "Suitable for summer & kharif",
-            "duration": "95–115 days",
-            "water_requirement": "Moderate (450–600 mm)",
-            "soil_compatibility": "Well-drained deep loamy and red sandy loam soils",
-            "yield_potential": "28–35 quintals/acre",
-            "key_varieties": "DHM-117, Pioneer 3396, Bio-9681",
-            "fertilizer_plan": "120:60:40 kg N:P2O5:K2O per ha in 3 split applications",
-            "source": "ICAR-Indian Institute of Maize Research",
-        })
-
-    if ph >= 6.0 and ph <= 7.8:
-        recommendations.append({
-            "name": "Groundnut (Peanut)",
-            "profitability": "Good Profitability",
-            "suitability": "Low water requirement",
-            "duration": "105–120 days",
-            "water_requirement": "Low–Moderate (400–500 mm)",
-            "soil_compatibility": "Sandy loam, red loam, and well-aerated light soils for pod development",
-            "yield_potential": "10–14 quintals/acre",
-            "key_varieties": "Kadiri-6, TAG-24, K-9, Dharani",
-            "fertilizer_plan": "20:40:40 kg N:P2O5:K2O per ha with 200 kg Gypsum at flowering (45 DAS)",
-            "source": "ICAR-Directorate of Groundnut Research",
-        })
-
-    if "black" in soil_type or "clay" in soil_type:
-        recommendations.append({
-            "name": "Cotton",
-            "profitability": "High Profitability",
-            "suitability": "Ideal for deep black soils",
-            "duration": "150–170 days",
-            "water_requirement": "Moderate (550–700 mm)",
-            "soil_compatibility": "Deep black cotton soils (Vertisols) with good moisture retention",
-            "yield_potential": "12–16 quintals/acre",
-            "key_varieties": "Bt-Cotton Hybrids, Mallika, Bunny",
-            "fertilizer_plan": "120:60:60 kg N:P2O5:K2O per ha with micronutrient foliar spray",
-            "source": "Central Institute for Cotton Research (CICR)",
-        })
-
-    return {
-        "status": "success",
-        "season": season,
-        "soil_type": soil_type,
-        "soil_ph": ph,
-        "recommendations": recommendations,
-        "rationale": [
-            f"Suitable soil pH range evaluated ({ph})",
-            f"Regional rainfall pattern matched ({rainfall} mm)",
-            "High market demand and minimum support price (MSP) viability",
-        ],
-    }
+    return AgronomyService.recommend_crops_dynamic(
+        soil_type=data.get("soil_type") or data.get("soilType"),
+        soil_ph=float(data["soil_ph"]) if data.get("soil_ph") is not None else (float(data["soilPh"]) if data.get("soilPh") is not None else 6.8),
+        season=data.get("season"),
+        rainfall=float(data["rainfall"]) if data.get("rainfall") is not None else 750.0,
+        temperature=float(data["temperature"]) if data.get("temperature") is not None else 28.0,
+        water_availability=data.get("water_availability") or data.get("waterAvailability") or "Moderate",
+        irrigation_method=data.get("irrigation_method") or data.get("irrigationMethod") or "Surface / Canal",
+        nitrogen=float(data["nitrogen"]) if data.get("nitrogen") is not None and str(data.get("nitrogen")).strip() != "" else None,
+        phosphorus=float(data["phosphorus"]) if data.get("phosphorus") is not None and str(data.get("phosphorus")).strip() != "" else None,
+        potassium=float(data["potassium"]) if data.get("potassium") is not None and str(data.get("potassium")).strip() != "" else None,
+        land_size=float(data.get("land_size") or data.get("landSize") or 2.0),
+        location=data.get("location") or data.get("farm_location") or "Telangana",
+        previous_crop=data.get("previous_crop") or data.get("previousCrop"),
+        language=data.get("language") or "English",
+    )
 
 
 @router.post("/fertilizer-guidance", summary="Calculate balanced fertilizer dosages")
@@ -561,19 +489,26 @@ async def get_fertilizer_guidance(data: dict):
 async def get_irrigation_advice(data: dict):
     """
     Computes precise water application intervals, daily/weekly quantities,
-    critical moisture stages, and water conservation tips adjusted for crop, stage, and soil.
+    critical moisture stages, and water conservation tips adjusted for crop, stage, soil, and live weather.
     """
+    loc = data.get("farm_location") or data.get("location") or "Telangana"
+    live_weather = None
+    if data.get("use_live_weather", True):
+        live_weather = await weather_service.get_weather(location=loc)
     return AgronomyService.calculate_irrigation_schedule(
         crop=data.get("crop") or "Rice",
         growth_stage=data.get("growth_stage") or data.get("growthStage") or "Vegetative Stage",
         soil_type=data.get("soil_type") or data.get("soilType") or "Loamy",
         soil_moisture=data.get("soil_moisture") or data.get("soilMoisture") or "Normal",
-        farm_location=data.get("farm_location") or data.get("location") or "Telangana",
+        farm_location=loc,
         cultivation_area=float(data.get("cultivation_area") or data.get("land_area") or data.get("area") or 1.0),
         irrigation_method=data.get("irrigation_method") or data.get("irrigationMethod") or "Drip Irrigation",
-        weather_condition=data.get("weather_condition") or data.get("weatherCondition") or "Partly Cloudy",
-        rainfall_info=data.get("rainfall_info") or data.get("rainfall") or "0 mm (Normal dry spell)",
+        weather_condition=data.get("weather_condition") or data.get("weatherCondition"),
+        rainfall_info=data.get("rainfall_info") or data.get("rainfall"),
+        water_availability=data.get("water_availability") or data.get("waterAvailability") or "Moderate",
+        temperature=float(data["temperature"]) if data.get("temperature") is not None and str(data.get("temperature")).strip() != "" else None,
         language=data.get("language") or "English",
+        live_weather_data=live_weather,
     )
 
 
@@ -599,25 +534,59 @@ async def diagnose_pest_disease(
     )
 
 
-@router.post("/summarize", summary="Summarize agricultural document or article")
-async def summarize_document(data: dict):
+@router.post("/summarize", summary="Dynamically summarize agricultural manual or text")
+async def summarize_document(data: dict, db: AsyncSession = Depends(get_db)):
     """
-    Generates structured executive summary, key agronomic takeaways, and dosage guidelines.
+    Retrieves actual chunks from the database for the requested document title/ID
+    or processes supplied text through the RAG pipeline to return a grounded summary.
     """
-    doc_title = data.get("title", "ICAR Rice Production & Package of Practices Manual")
-    text = data.get("content", "")
+    from sqlalchemy import select
+    from app.models.document import Document, DocumentChunk
+    from app.services.rag import RAGPipeline
+
+    doc_title = (data.get("title") or data.get("document_name") or "").strip()
+    custom_text = (data.get("content") or "").strip()
+    language = data.get("language") or "English"
+
+    if custom_text:
+        rag_res = await RAGPipeline.query(
+            question=f"Summarize key agronomic practices, dosages, and safety precautions from this topic: {custom_text[:300]}",
+            user_id=0,
+            user_role="farmer",
+            db=db,
+            language=language,
+        )
+        return {
+            "title": doc_title or "Custom Agricultural Topic Summary",
+            "summary": rag_res["answer"],
+            "key_takeaways": [s["snippet"] for s in rag_res.get("sources", []) if s.get("snippet")],
+            "sources": [f"{s['document_name']} (Page {s['page_number']})" for s in rag_res.get("sources", [])],
+            "language": language,
+        }
+
+    # Fetch real chunks from database matching document title
+    if doc_title:
+        stmt = select(Document).where(Document.document_name.ilike(f"%{doc_title}%"))
+        doc = (await db.execute(stmt)).scalars().first()
+        if doc:
+            c_stmt = select(DocumentChunk).where(DocumentChunk.document_id == doc.id).order_by(DocumentChunk.page_number)
+            chunks = (await db.execute(c_stmt)).scalars().all()
+            takeaways = [f"[Page {c.page_number}] {c.chunk_text}" for c in chunks]
+            return {
+                "title": doc.document_name,
+                "summary": " ".join([c.chunk_text for c in chunks[:2]]) if chunks else "Document indexed.",
+                "key_takeaways": takeaways,
+                "sources": [f"{doc.document_name} (Page {c.page_number})" for c in chunks],
+                "governing_body": "Indian Council of Agricultural Research (ICAR) / Ministry of Agriculture",
+                "language": language,
+            }
 
     return {
-        "title": doc_title,
-        "summary": "This document outlines verified package of practices for sustainable crop cultivation, emphasizing balanced NPK nutrition, Integrated Pest Management (IPM), and micro-irrigation scheduling to maximize farm profitability and soil longevity.",
-        "key_takeaways": [
-            "Soil testing every 3 years prevents nutrient imbalances and unnecessary fertilizer expenditures.",
-            "Split application of nitrogen enhances fertilizer use efficiency by up to 25%.",
-            "Integrated weed and pest management keeps chemical residues well below maximum residue limits (MRL).",
-            "Precision water delivery via drip or Alternate Wetting and Drying (AWD) reduces water usage by 30–40%.",
-        ],
-        "target_crops": ["Rice", "Maize", "Groundnut", "Cotton", "Chilli"],
-        "governing_body": "Indian Council of Agricultural Research (ICAR) & Ministry of Agriculture",
+        "title": doc_title or "Select an Agricultural Manual",
+        "summary": "No matching document content found. Please select an indexed manual from the Document Library.",
+        "key_takeaways": [],
+        "sources": [],
+        "language": language,
     }
 
 

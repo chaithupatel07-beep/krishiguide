@@ -17,6 +17,7 @@ from app.schemas.chat import (
 )
 from app.services.chat_service import ChatService
 from app.services.rag import RAGPipeline
+from app.api.qa import find_contextual_followups
 
 router = APIRouter(tags=["AI Chat & Conversations"])
 
@@ -159,10 +160,27 @@ async def frontend_assistant_query(
             f"{s['document_name']} (Page {s['page_number']})" if s.get("page_number") else s["document_name"]
             for s in result.get("sources", [])
         ]
+        qa_ctx = await find_contextual_followups(
+            db=db,
+            question=payload.question,
+            crop=result.get("detected_crop") or payload.crop,
+            intent=result.get("intent"),
+            language=result.get("language", payload.language or "English"),
+            context_found=result.get("context_found", True),
+        )
         return {
             "answer": result["answer"],
             "sources": formatted_sources,
             "conversation_id": result["conversation_id"],
+            "intent": result.get("intent"),
+            "detected_crop": result.get("detected_crop"),
+            "language": result.get("language", payload.language or "English"),
+            "generation_mode": result.get("generation_mode"),
+            "llm_model": result.get("llm_model"),
+            "context_found": result.get("context_found", True),
+            "followups": qa_ctx["followups"],
+            "matched_qa_id": qa_ctx["matched_qa_id"],
+            "reference_answer": qa_ctx["reference_answer"],
         }
     else:
         # Anonymous guest query - search public documents
@@ -172,14 +190,32 @@ async def frontend_assistant_query(
             user_role="farmer",
             db=db,
             language=payload.language or "English",
+            crop=payload.crop,
         )
         formatted_sources = [
             f"{s['document_name']} (Page {s['page_number']})" if s.get("page_number") else s["document_name"]
             for s in rag_res.get("sources", [])
         ]
+        qa_ctx = await find_contextual_followups(
+            db=db,
+            question=payload.question,
+            crop=rag_res.get("detected_crop") or payload.crop,
+            intent=rag_res.get("intent"),
+            language=rag_res.get("language", payload.language or "English"),
+            context_found=rag_res.get("context_found", True),
+        )
         return {
             "answer": rag_res["answer"],
             "sources": formatted_sources,
             "conversation_id": None,
+            "intent": rag_res.get("intent"),
+            "detected_crop": rag_res.get("detected_crop"),
+            "language": rag_res.get("language", payload.language or "English"),
+            "generation_mode": rag_res.get("generation_mode"),
+            "llm_model": rag_res.get("llm_model"),
+            "context_found": rag_res.get("context_found", True),
+            "followups": qa_ctx["followups"],
+            "matched_qa_id": qa_ctx["matched_qa_id"],
+            "reference_answer": qa_ctx["reference_answer"],
         }
 

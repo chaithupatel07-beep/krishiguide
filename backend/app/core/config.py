@@ -48,12 +48,18 @@ class Settings(BaseSettings):
 
     # AI & Vector DB
     GEMINI_API_KEY: str = ""
-    LLM_MODEL: str = "gemini-2.0-flash"
+    GEMINI_MODEL: str = "gemini-3.6-flash"
+    LLM_MODEL: str = "gemini-3.6-flash"
+    GEMINI_TEMPERATURE: float = 0.4
+    GEMINI_MAX_OUTPUT_TOKENS: int = 2048
     EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
-    VECTOR_DB_TYPE: str = "pgvector"  # "pgvector", "qdrant", "memory"
+    VECTOR_DB_TYPE: str = "qdrant"  # "pgvector", "qdrant", "memory"
     QDRANT_URL: str = "http://127.0.0.1:6333"
     QDRANT_API_KEY: str = ""
-    QDRANT_COLLECTION: str = "smart_farming_docs"
+    QDRANT_COLLECTION: str = "agriai_docs"
+    QDRANT_LOCAL_PATH: str = str(BASE_DIR / "qdrant_storage")
+    WEATHER_API_URL: str = "https://api.open-meteo.com/v1/forecast"
+    WEATHER_REQUEST_TIMEOUT_SECONDS: int = 5
 
     # Advanced RAG Configurations
     RAG_CHUNK_SIZE: int = 500

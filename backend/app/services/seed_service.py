@@ -58,10 +58,24 @@ VERIFIED_SEED_DOCUMENTS = [
             },
             {
                 "page_number": 8,
+                "topic": "soil",
+                "crop": "general",
                 "text": (
                     "Soil Organic Carbon (SOC) management: Indian agricultural soils generally contain less than 0.5% SOC. "
                     "Incorporate green manure crops like Sunnhemp or Dhaincha at flowering stage. Apply Farm Yard Manure (FYM) "
                     "or vermicompost at 5-10 tonnes/ha to improve microbial activity and water holding capacity."
+                ),
+            },
+            {
+                "page_number": 12,
+                "topic": "soil",
+                "crop": "general",
+                "text": (
+                    "Improving Soil Fertility & Long-Term Soil Health: "
+                    "1. Apply well-decomposed FYM (5-8 tonnes/acre) or vermicompost (2 tonnes/acre) and biofertilizers (Azospirillum, Rhizobium, PSB). "
+                    "2. Practice legume crop rotation (green gram, black gram, redgram, groundnut) to fix atmospheric nitrogen. "
+                    "3. Grow and plough down green manure (Dhaincha / Sunnhemp) at 45 days. "
+                    "4. Conduct Soil Health Card testing every 2-3 years to maintain optimal soil pH (6.5-7.5) and prevent micronutrient (Zinc, Boron) depletion."
                 ),
             },
         ],
@@ -136,11 +150,24 @@ VERIFIED_SEED_DOCUMENTS = [
             },
             {
                 "page_number": 11,
+                "topic": "irrigation",
+                "crop": "tomato",
                 "text": (
                     "Drip Irrigation Setup and Water Scheduling for Tomato & Chilli: "
                     "Operating pressure: 1.0 to 1.2 kg/cm2. In-line emitter spacing: 30-40 cm with 2 to 4 LPH drippers. "
                     "Daily water requirement: 3-5 litres per plant in vegetative stage, increasing to 6-8 litres during fruiting. "
-                    "Reduces weed proliferation and fertilizer leaching by up to 45% through fertigation."
+                    "Water saving in tomato cultivation: Combine inline drip irrigation with 25-micron silver-black plastic mulching or organic straw mulch to reduce evaporation by 35-45% and prevent blossom end rot."
+                ),
+            },
+            {
+                "page_number": 15,
+                "topic": "irrigation",
+                "crop": "cotton",
+                "text": (
+                    "Best Irrigation Method for Cotton (Drip & Alternate Furrow Irrigation): "
+                    "Drip irrigation is the most efficient method for cotton, saving 40-50% water and increasing lint yield by 20-25% through fertigation. "
+                    "In deep black cotton soils without drip, adopt Alternate Furrow Irrigation (AFI) watering every odd furrow at 10-14 day intervals. "
+                    "Critical stages for cotton irrigation: Square formation (35-45 DAS), flowering (60-75 DAS), and peak boll development (85-105 DAS). Avoid waterlogging during vegetative growth."
                 ),
             },
         ],
@@ -215,10 +242,22 @@ VERIFIED_SEED_DOCUMENTS = [
             },
             {
                 "page_number": 26,
+                "topic": "pest",
+                "crop": "chilli",
                 "text": (
                     "Anthracnose / Die-back and Fruit Rot (Colletotrichum capsici) in Chilli: "
                     "Symptoms include necrosis of tender twigs starting from top downwards and circular sunken spots on ripe fruits. "
                     "Spray Azoxystrobin 23% SC @ 1 ml/L or Difenoconazole 25% EC @ 0.5 ml/L or Copper Oxychloride @ 3 g/L at 12-day intervals."
+                ),
+            },
+            {
+                "page_number": 31,
+                "topic": "pest",
+                "crop": "chilli",
+                "text": (
+                    "Common Chilli Diseases (Leaf Curl Virus, Damping Off, Root Rot & Powdery Mildew): "
+                    "Chilli Leaf Curl Virus is transmitted by whiteflies and thrips; manage vectors early using yellow/blue sticky traps and Neem oil. "
+                    "Damping Off & Root Rot (Pythium / Ralstonia) causes collar rotting and sudden wilting; use raised beds (15 cm), apply Trichoderma viride @ 2 kg/acre in FYM, and drench root zone with Copper Oxychloride @ 3 g/L."
                 ),
             },
         ],
@@ -433,6 +472,41 @@ VERIFIED_SEED_DOCUMENTS = [
 ]
 
 
+def _infer_doc_topic(doc_name: str, text: str) -> str:
+    combined = f"{doc_name} {text}".lower()
+    if any(k in combined for k in ["scheme", "pm-kisan", "pmfby", "subsidy", "insurance"]):
+        return "scheme"
+    if any(k in combined for k in ["irrigation", "drip", "awd", "water", "furrow", "sprinkler"]):
+        return "irrigation"
+    if any(k in combined for k in ["soil", "ph ", "organic carbon", "fertility", "jeevamrutha", "green manure"]):
+        return "soil"
+    if any(k in combined for k in ["borer", "blight", "blast", "thrips", "mite", "armyworm", "bollworm", "rot", "wilt", "ipm", "pest", "rust", "beetle", "hopper"]):
+        return "pest"
+    if any(k in combined for k in ["urea", "dap", "mop", "npk", "fertilizer", "gypsum", "nitrogen", "calcium"]):
+        return "fertilizer"
+    return "general"
+
+
+def _infer_doc_crop(doc_name: str, text: str) -> str:
+    combined = f"{doc_name} {text}".lower()
+    for crop, kws in [
+        ("rice", ["rice", "paddy"]),
+        ("cotton", ["cotton", "bollworm"]),
+        ("chilli", ["chilli", "thrips"]),
+        ("tomato", ["tomato"]),
+        ("maize", ["maize", "armyworm"]),
+        ("groundnut", ["groundnut", "tikka"]),
+        ("wheat", ["wheat"]),
+        ("soybean", ["soybean"]),
+        ("sugarcane", ["sugarcane"]),
+        ("redgram", ["redgram", "pigeonpea"]),
+        ("mango", ["mango"]),
+    ]:
+        if any(k in combined for k in kws):
+            return crop
+    return "general"
+
+
 async def seed_verified_agricultural_documents(session: AsyncSession) -> int:
     """
     Seeds verified agricultural guidance documents and precomputed vector embeddings
@@ -447,6 +521,76 @@ async def seed_verified_agricultural_documents(session: AsyncSession) -> int:
             )).scalars().first()
 
             if existing_doc:
+                # Sync any newly added chunks into existing document
+                existing_chunks = (await session.execute(
+                    select(DocumentChunk).where(DocumentChunk.document_id == existing_doc.id)
+                )).scalars().all()
+                existing_pages = {c.page_number: c for c in existing_chunks}
+                next_idx = len(existing_chunks)
+                added_for_doc = False
+                new_vector_items = []
+
+                for c in doc_data["chunks"]:
+                    inferred_topic = c.get("topic") or _infer_doc_topic(doc_data["document_name"], c["text"])
+                    inferred_crop = c.get("crop") or _infer_doc_crop(doc_data["document_name"], c["text"])
+                    if c["page_number"] not in existing_pages:
+                        vec = EmbeddingService.embed_text(c["text"])
+                        point_id = f"seed-doc{existing_doc.id}-c{next_idx}"
+                        new_vector_items.append({
+                            "point_id": point_id,
+                            "vector": vec,
+                            "payload": {
+                                "document_id": existing_doc.id,
+                                "document_name": existing_doc.document_name,
+                                "page_number": c["page_number"],
+                                "chunk_index": next_idx,
+                                "chunk_text": c["text"],
+                                "topic": inferred_topic,
+                                "crop": inferred_crop,
+                                "is_public": True,
+                            },
+                        })
+                        chunk = DocumentChunk(
+                            document_id=existing_doc.id,
+                            chunk_index=next_idx,
+                            chunk_text=c["text"],
+                            page_number=c["page_number"],
+                            vector_reference=point_id,
+                            embedding=vec,
+                            meta_info={"page": c["page_number"], "topic": inferred_topic, "crop": inferred_crop},
+                        )
+                        session.add(chunk)
+                        next_idx += 1
+                        added_for_doc = True
+                    else:
+                        # Update existing chunk metadata if missing topic/crop
+                        ec = existing_pages[c["page_number"]]
+                        meta = dict(ec.meta_info or {})
+                        if "topic" not in meta or "crop" not in meta:
+                            meta["topic"] = inferred_topic
+                            meta["crop"] = inferred_crop
+                            ec.meta_info = meta
+                            added_for_doc = True
+                        if ec.embedding:
+                            new_vector_items.append({
+                                "point_id": ec.vector_reference or f"seed-doc{existing_doc.id}-c{ec.chunk_index}",
+                                "vector": ec.embedding,
+                                "payload": {
+                                    "document_id": existing_doc.id,
+                                    "document_name": existing_doc.document_name,
+                                    "page_number": ec.page_number,
+                                    "chunk_index": ec.chunk_index,
+                                    "chunk_text": ec.chunk_text,
+                                    "topic": inferred_topic,
+                                    "crop": inferred_crop,
+                                    "is_public": True,
+                                },
+                            })
+
+                if new_vector_items:
+                    vector_store.upsert_chunks(new_vector_items)
+                if added_for_doc:
+                    total_seeded += 1
                 continue
 
             doc = Document(
@@ -469,6 +613,8 @@ async def seed_verified_agricultural_documents(session: AsyncSession) -> int:
             for idx, c in enumerate(doc_data["chunks"]):
                 vec = EmbeddingService.embed_text(c["text"])
                 point_id = f"seed-doc{doc.id}-c{idx}"
+                inferred_topic = c.get("topic") or _infer_doc_topic(doc_data["document_name"], c["text"])
+                inferred_crop = c.get("crop") or _infer_doc_crop(doc_data["document_name"], c["text"])
 
                 vector_items.append({
                     "point_id": point_id,
@@ -479,6 +625,8 @@ async def seed_verified_agricultural_documents(session: AsyncSession) -> int:
                         "page_number": c["page_number"],
                         "chunk_index": idx,
                         "chunk_text": c["text"],
+                        "topic": inferred_topic,
+                        "crop": inferred_crop,
                         "is_public": True,
                     },
                 })
@@ -490,7 +638,7 @@ async def seed_verified_agricultural_documents(session: AsyncSession) -> int:
                     page_number=c["page_number"],
                     vector_reference=point_id,
                     embedding=vec,
-                    meta_info={"page": c["page_number"]},
+                    meta_info={"page": c["page_number"], "topic": inferred_topic, "crop": inferred_crop},
                 )
                 session.add(chunk)
 

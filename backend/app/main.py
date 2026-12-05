@@ -22,6 +22,7 @@ from app.api.admin import router as admin_router
 from app.api.expert import router as expert_router
 from app.api.farmer_expert import router as farmer_expert_router
 from app.api.notifications import router as notifications_router
+from app.api.qa import router as qa_router
 
 
 @asynccontextmanager
@@ -54,6 +55,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             async with AsyncSessionLocal() as session:
                 await seed_verified_agricultural_documents(session)
                 await seed_expert_and_demo_cases(session)
+                from app.services.vector_store import vector_store
+                await vector_store.sync_from_database(session)
         except Exception as e:
             logger.warning(f"Database auto-setup step notice: {e}")
     else:
@@ -62,6 +65,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     logger.info(f"Shutting down {settings.PROJECT_NAME}...")
+    try:
+        from app.services.vector_store import vector_store
+        vector_store.close()
+    except Exception:
+        pass
     await close_db()
 
 
@@ -117,18 +125,33 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    from fastapi.encoders import jsonable_encoder
+    safe_errors = []
+    first_msg = "Validation error in request parameters"
+    for err in exc.errors():
+        cleaned = dict(err)
+        if isinstance(cleaned.get("ctx"), dict):
+            cleaned["ctx"] = {
+                k: (str(v) if isinstance(v, BaseException) else v)
+                for k, v in cleaned["ctx"].items()
+            }
+        safe_errors.append(cleaned)
+    if safe_errors:
+        raw_msg = str(safe_errors[0].get("msg") or first_msg)
+        first_msg = raw_msg.replace("Value error, ", "", 1).strip()
+
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if hasattr(status, "HTTP_422_UNPROCESSABLE_CONTENT") else 422,
-        content={
+        content=jsonable_encoder({
             "success": False,
             "error": {
                 "code": 422,
-                "message": "Validation error in request parameters",
-                "details": exc.errors(),
+                "message": first_msg,
+                "details": safe_errors,
                 "type": "RequestValidationError",
             },
             "timestamp": datetime.now(timezone.utc).isoformat(),
-        },
+        }),
     )
 
 
@@ -205,17 +228,25 @@ async def direct_fertilizer_calculate(data: dict):
 
 @app.post("/api/irrigation/schedule", tags=["Irrigation Advice"])
 async def direct_irrigation_schedule(data: dict):
+    from app.services.weather_service import weather_service
+    loc = data.get("farm_location") or data.get("location") or "Telangana"
+    live_weather = None
+    if data.get("use_live_weather", True):
+        live_weather = await weather_service.get_weather(location=loc)
     return AgronomyService.calculate_irrigation_schedule(
         crop=data.get("crop") or "Rice",
         growth_stage=data.get("growth_stage") or data.get("growthStage") or "Vegetative Stage",
         soil_type=data.get("soil_type") or data.get("soilType") or "Loamy",
         soil_moisture=data.get("soil_moisture") or data.get("soilMoisture") or "Normal",
-        farm_location=data.get("farm_location") or data.get("location") or "Telangana",
+        farm_location=loc,
         cultivation_area=float(data.get("cultivation_area") or data.get("land_area") or data.get("area") or 1.0),
         irrigation_method=data.get("irrigation_method") or data.get("irrigationMethod") or "Drip Irrigation",
-        weather_condition=data.get("weather_condition") or data.get("weatherCondition") or "Partly Cloudy",
-        rainfall_info=data.get("rainfall_info") or data.get("rainfall") or "0 mm (Normal dry spell)",
+        weather_condition=data.get("weather_condition") or data.get("weatherCondition"),
+        rainfall_info=data.get("rainfall_info") or data.get("rainfall"),
+        water_availability=data.get("water_availability") or data.get("waterAvailability") or "Moderate",
+        temperature=float(data["temperature"]) if data.get("temperature") is not None and str(data.get("temperature")).strip() != "" else None,
         language=data.get("language") or "English",
+        live_weather_data=live_weather,
     )
 
 @app.post("/api/rag/retrieve", tags=["RAG & Knowledge"])
@@ -250,8 +281,44 @@ app.include_router(admin_router)
 app.include_router(expert_router)
 app.include_router(farmer_expert_router)
 app.include_router(notifications_router)
+app.include_router(qa_router)
 
 # Required Core Phase 1 Endpoints
+@app.get("/api/system/status", tags=["Health"])
+async def system_infrastructure_status(probe: bool = False, location: str = "Hyderabad"):
+    """
+    Returns honest live operational status for Gemini LLM, Qdrant vector database,
+    BM25 hybrid search, and Open-Meteo Weather API without leaking credentials.
+    """
+    from app.services.gemini_service import gemini_service
+    from app.services.vector_store import vector_store
+    from app.services.weather_service import weather_service
+
+    gemini_info = await gemini_service.check_connectivity(force=probe) if probe else gemini_service.get_status_snapshot()
+    if not probe and gemini_info.get("status") == "configured_unverified":
+        gemini_info = await gemini_service.check_connectivity(force=False)
+
+    if probe or weather_service.last_checked_at is None:
+        await weather_service.get_weather(location=location, force=probe)
+
+    qdrant_info = vector_store.get_status_snapshot()
+    weather_info = weather_service.get_status_snapshot()
+
+    return {
+        "service": settings.PROJECT_NAME,
+        "version": settings.VERSION,
+        "gemini": gemini_info,
+        "qdrant": qdrant_info,
+        "bm25_hybrid": {
+            "status": "active" if settings.RAG_HYBRID_SEARCH else "disabled",
+            "enabled": settings.RAG_HYBRID_SEARCH,
+            "vector_db_type": settings.VECTOR_DB_TYPE,
+        },
+        "weather": weather_info,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 @app.get("/api/health", tags=["Health"])
 async def health_check():
     """Health-check endpoint returning server operational status."""

@@ -717,18 +717,20 @@ class AgronomyService:
                     best_candidate = c
                     break
 
-        # Query RAG Vector Store to augment with authentic document context
+        # Query RAG Vector Store with crop and topic filtering for authentic citations
         rag_snippets = []
         if db:
             try:
-                rag_query = f"{crop} {affected_part} {symptoms} disease pest management ICAR"
+                rag_query = f"{crop} {affected_part} {symptoms} pest disease IPM control"
                 chunks = await VectorSearchService.search_agricultural_context(
                     query=rag_query,
                     user_id=0,
                     user_role="farmer",
                     db=db,
                     limit=2,
-                    threshold=0.35,
+                    threshold=0.25,
+                    category="pest",
+                    crop=matched_crop_key,
                 )
                 for chunk in chunks:
                     doc_name = chunk.get("document_name", "ICAR Plant Protection Guide")
@@ -737,6 +739,12 @@ class AgronomyService:
             except Exception as e:
                 logger.debug(f"Pest diagnosis RAG lookup notice: {e}")
 
+        # Diagnostic sufficiency check: avoid claiming definitive diagnosis when symptoms are missing/too vague
+        # Exception: explicit non-default part like Roots/Stem/Fruits/Flowers/Seeds provides anatomical context
+        is_generic_part = part_clean in ("leaves", "leaf", "")
+        has_specific_symptoms = len(symp_clean) >= 5 and any(len(w) >= 3 for w in symp_clean.split())
+        needs_more_info = is_generic_part and not has_specific_symptoms and highest_score <= 4
+
         # Ensure authentic source citation
         source_citation = best_candidate["source"]
         if rag_snippets:
@@ -744,6 +752,82 @@ class AgronomyService:
 
         # Format localized text
         lang_key = "Telugu" if "telugu" in language.lower() else "Hindi" if "hindi" in language.lower() else "English"
+
+        if needs_more_info:
+            clarification_msg = {
+                "English": (
+                    f"Insufficient symptom details provided for {crop} ({affected_part}). "
+                    f"Based on plant part alone, possible candidates include {best_candidate['name']}, "
+                    f"but please describe specific symptoms (e.g., leaf curling upward vs downward, brown circular spots, yellowing, holes, sticky honeydew, or wilting) before applying chemical sprays."
+                ),
+                "Telugu": (
+                    f"{crop} ({affected_part}) కోసం మీరు అందించిన లక్షణాల వివరాలు సరిపోవు. "
+                    f"దయచేసి ఆకులు పైకి లేదా కిందికి ముడుచుకోవడం, మచ్చల రంగు, రంధ్రాలు లేదా వాడిపోవడం వంటి స్పష్టమైన లక్షణాలను నమోదు చేయండి."
+                ),
+                "Hindi": (
+                    f"{crop} ({affected_part}) के लिए दिए गए लक्षण पर्याप्त नहीं हैं। "
+                    f"कृपया रासायनिक छिड़काव से पहले पत्तियों का मुड़ना, धब्बों का रंग, छेद या मुरझाने जैसे स्पष्ट लक्षण बताएं।"
+                ),
+            }
+            return {
+                "crop": crop,
+                "crop_variety": variety or "Standard Commercial Cultivar",
+                "affected_plant_part": affected_part,
+                "observed_symptoms_input": symptoms or "Not specified",
+                "needs_more_info": True,
+                "identified_pest_or_disease": f"Preliminary Candidate: {best_candidate['name']} (Confirmation Required)",
+                "scientific_name": best_candidate["scientific_name"],
+                "severity": "Pending Symptom Confirmation",
+                "confidence_level": "Low – Insufficient Symptoms Provided",
+                "symptoms": clarification_msg[lang_key],
+                "possible_causes": best_candidate["causes"],
+                "organic_treatment": best_candidate["organic_treatment"].get(lang_key, best_candidate["organic_treatment"]["English"]),
+                "integrated_pest_management": [
+                    "Inspect upper and lower leaf surfaces, stems, and root collar carefully.",
+                    "Avoid preventive broad-spectrum pesticide sprays until exact pest/disease is confirmed.",
+                    "Consult your nearest Krishi Vigyan Kendra (KVK) or share a clear symptom photo.",
+                ],
+                "recommended_treatment": "Hold chemical pesticide application until exact symptoms are confirmed to prevent crop injury and unnecessary expense.",
+                "safety_instructions": "Do not mix unverified chemicals without confirming the causal organism.",
+                "source": source_citation,
+                "language": language,
+            }
+
+        # Handle seed-borne / germination issues when affected_part is Seeds
+        if "seed" in part_clean:
+            seed_symptoms = {
+                "English": f"Seed rot, poor germination, or seedling blight observed in {crop} seeds due to soil/seed-borne pathogens (Fusarium, Pythium, Rhizoctonia).",
+                "Telugu": f"{crop} విత్తనాలలో మొలకెత్తకపోవడం లేదా విత్తన కుళ్ళు (Fusarium / Pythium) గమనించబడింది.",
+                "Hindi": f"{crop} के बीजों में सड़न, कम अंकुरण या बीज जनित फफूंद संक्रमण देखा गया है।",
+            }
+            seed_chem = {
+                "English": f"Pre-sowing seed treatment for {crop}: Carbendazim 50% WP @ 2 g/kg seed OR Carboxin 37.5% + Thiram 37.5% @ 2.5 g/kg seed.",
+                "Telugu": f"విత్తన శుద్ధి: కిలో విత్తనానికి 2 గ్రాముల కార్బెండజిమ్ లేదా 2.5 గ్రాముల కార్బాక్సిన్ + థైరమ్ కలపండి.",
+                "Hindi": f"बुवाई से पहले बीजोपचार: कार्बेन्डाजिम 50% WP @ 2 ग्राम/किलो या कार्बोक्सिन + थिरम @ 2.5 ग्राम/किलो बीज।",
+            }
+            return {
+                "crop": crop,
+                "crop_variety": variety or "Standard Commercial Cultivar",
+                "affected_plant_part": affected_part,
+                "observed_symptoms_input": symptoms or "Seed decay / poor germination",
+                "needs_more_info": False,
+                "identified_pest_or_disease": f"Seed Rot & Seed-Borne Fungal Complex ({crop})",
+                "scientific_name": "Fusarium spp. / Pythium spp. / Aspergillus spp.",
+                "severity": "High (Reduces field plant stand)",
+                "confidence_level": "92% High Match",
+                "symptoms": seed_symptoms[lang_key],
+                "possible_causes": "Infected seed lot, excessive soil moisture during germination, unsterilized seedbed.",
+                "organic_treatment": "Coat seeds with Trichoderma viride @ 4–10 g/kg seed + Pseudomonas fluorescens @ 10 g/kg before sowing.",
+                "integrated_pest_management": [
+                    "Use certified disease-free seed from authorized university/seed corporations.",
+                    "Perform germination test (minimum 80%) prior to sowing.",
+                    "Ensure proper furrow drainage immediately after sowing.",
+                ],
+                "recommended_treatment": seed_chem[lang_key],
+                "safety_instructions": "Treat seeds using gloves in a well-ventilated area; never use treated seeds for human or cattle consumption.",
+                "source": source_citation,
+                "language": language,
+            }
         symptoms_desc = best_candidate["symptoms"].get(lang_key, best_candidate["symptoms"]["English"])
         chemical_text = best_candidate["chemical_treatment"].get(lang_key, best_candidate["chemical_treatment"]["English"])
         organic_text = best_candidate["organic_treatment"].get(lang_key, best_candidate["organic_treatment"]["English"])
@@ -846,10 +930,21 @@ class AgronomyService:
         base_p = profile["p_kg_ha"]
         base_k = profile["k_kg_ha"]
 
-        # Adjust for soil test NPK if provided
-        test_note = "Estimated based on ICAR Standard Soil Fertility Norms"
-        if soil_test_npk and isinstance(soil_test_npk, dict):
-            test_note = "Calibrated against farmer's provided Soil Health Card values"
+        # Adjust for soil test NPK if provided vs missing limitation notice
+        lang_key = "Telugu" if "telugu" in language.lower() else "Hindi" if "hindi" in language.lower() else "English"
+        test_notes_map = {
+            "English": "Estimate based on ICAR regional norms (Soil test NPK not provided — calibrate with a Soil Health Card test for exact field precision).",
+            "Telugu": "నేల పరీక్ష (Soil Test NPK) విలువలు ఇవ్వనందున, ఈ లెక్కలు ICAR ప్రాంతీయ అంచనాల ప్రకారం ఇవ్వబడ్డాయి.",
+            "Hindi": "मृदा परीक्षण (Soil Test NPK) मान उपलब्ध न होने के कारण, यह गणना ICAR क्षेत्रीय मानकों पर आधारित अनुमान है।",
+        }
+        test_note = test_notes_map[lang_key]
+        if soil_test_npk and isinstance(soil_test_npk, dict) and any(soil_test_npk.get(k) for k in ("nitrogen", "phosphorus", "potassium")):
+            calibrated_map = {
+                "English": "Calibrated against farmer's provided Soil Health Card NPK values",
+                "Telugu": "మీరు అందించిన నేల పరీక్ష (Soil Health Card) NPK విలువల ఆధారంగా లెక్కించబడింది",
+                "Hindi": "किसान द्वारा दिए गए मृदा स्वास्थ्य कार्ड NPK मानों के आधार पर गणना की गई",
+            }
+            test_note = calibrated_map[lang_key]
             # If soil test says high N, reduce N by 20%; if low, increase by 20%
             soil_n_status = str(soil_test_npk.get("nitrogen", "")).lower()
             if "low" in soil_n_status: base_n *= 1.2
@@ -862,6 +957,20 @@ class AgronomyService:
             soil_k_status = str(soil_test_npk.get("potassium", "")).lower()
             if "low" in soil_k_status: base_k *= 1.2
             elif "high" in soil_k_status: base_k *= 0.8
+
+        # Soil pH nutrient availability advisory
+        ph_val = float(soil_ph or 6.8)
+        ph_note = ""
+        if ph_val < 5.5:
+            ph_note = " (Acidic soil pH < 5.5: incorporate agricultural lime @ 200-300 kg/acre before basal fertilizer)"
+        elif ph_val > 8.2:
+            ph_note = " (Alkaline/Sodic soil pH > 8.2: incorporate gypsum @ 400-500 kg/acre with organic FYM)"
+
+        # Previous fertilizer / irrigation method adjustments
+        if previous_fertilizer and "urea" in previous_fertilizer.lower():
+            base_n *= 0.90  # Reduce synthetic N slightly to reflect residual urea
+        if irrigation_method and "drip" in irrigation_method.lower():
+            base_n *= 0.85  # Higher nutrient use efficiency under drip fertigation
 
         # Total nutrients required for the specified area
         req_n = round(base_n * area_in_ha, 1)
@@ -955,7 +1064,7 @@ class AgronomyService:
             },
             "application_schedule": schedule_items,
             "organic_supplements": organic_text,
-            "soil_improvement_suggestions": soil_advice,
+            "soil_improvement_suggestions": soil_advice + ph_note,
             "safety_precautions": safety_text,
             "source": profile["source"],
             "language": language,
@@ -973,13 +1082,17 @@ class AgronomyService:
         farm_location: str = "Telangana",
         cultivation_area: float = 1.0,
         irrigation_method: str = "Drip Irrigation",
-        weather_condition: Optional[str] = "Partly Cloudy",
-        rainfall_info: Optional[str] = "0 mm recent rainfall",
+        weather_condition: Optional[str] = None,
+        rainfall_info: Optional[str] = None,
+        water_availability: Optional[str] = "Moderate",
+        temperature: Optional[float] = None,
         language: str = "English",
+        live_weather_data: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Dynamically computes crop-specific water requirements, irrigation frequency,
-        critical sensitivity stages, and conservation techniques according to soil and weather.
+        critical sensitivity stages, and conservation techniques according to soil,
+        water availability, and live/user weather inputs (never inventing live weather).
         """
         crop_clean = (crop or "Rice").strip().lower()
         method_clean = (irrigation_method or "Drip").strip().lower()
@@ -1020,6 +1133,35 @@ class AgronomyService:
             eff_factor = 1.0   # Surface flood
             interval_text = profile["flood_interval"]
 
+        # Merge live meteorological feed if available and caller did not override
+        live_connected = bool(live_weather_data and live_weather_data.get("live_weather_connected"))
+        eff_temp = temperature if temperature is not None else (live_weather_data.get("temperature") if live_connected else None)
+        eff_weather_cond = weather_condition or (live_weather_data.get("condition") if live_connected else None)
+        forecast_3d_mm = float(live_weather_data.get("rainfall_forecast_3d", 0.0)) if live_connected else 0.0
+        et0_mm_day = live_weather_data.get("et0_mm_day") if live_connected else None
+
+        eff_rainfall_info = rainfall_info
+        if not eff_rainfall_info and live_connected:
+            r_now = float(live_weather_data.get("rainfall", 0.0))
+            eff_rainfall_info = f"Current: {r_now} mm | 3-day forecast: {forecast_3d_mm} mm (Open-Meteo live)"
+
+        # Temperature, ET0, & rainfall adjustments
+        temp_factor = 1.0
+        if eff_temp is not None and float(eff_temp) >= 36.0:
+            temp_factor = 1.15
+            interval_text += " (+15% volume due to high temperature >=36°C)"
+        elif et0_mm_day is not None and float(et0_mm_day) >= 5.5:
+            temp_factor = 1.10
+            interval_text += f" (+10% volume for high ET0 {et0_mm_day} mm/day)"
+
+        rain_clean = (eff_rainfall_info or "").lower()
+        if forecast_3d_mm >= 20.0 or any(r in rain_clean for r in ["heavy", "high", "25 mm", "30 mm", "40 mm", "50 mm"]):
+            eff_factor *= 0.5
+            interval_text += " — Delay next irrigation by 2-3 days due to heavy/forecast rainfall"
+        elif forecast_3d_mm >= 8.0:
+            eff_factor *= 0.8
+            interval_text += f" — Reduce volume by 20% ({forecast_3d_mm} mm light rain forecast)"
+
         # Soil adjustment
         soil_clean = (soil_type or "Loamy").lower()
         if "sand" in soil_clean or "light" in soil_clean:
@@ -1027,11 +1169,40 @@ class AgronomyService:
         elif "black" in soil_clean or "clay" in soil_clean:
             interval_text += " (Black/clay soil retains moisture longer; prevent waterlogging)"
 
-        actual_daily_liters = round(base_daily_liters * eff_factor)
-        daily_mm = round(profile["daily_water_mm"] * eff_factor, 1)
+        # Water availability note
+        water_avail_clean = (water_availability or "Moderate").lower()
+        if "low" in water_avail_clean and "drip" not in method_clean:
+            interval_text += " [Low water availability: consider switching to Drip/Alternate Furrow irrigation]"
+
+        actual_daily_liters = round(base_daily_liters * eff_factor * temp_factor)
+        daily_mm = round(profile["daily_water_mm"] * eff_factor * temp_factor, 1)
+
+        lang_key = "Telugu" if "telugu" in language.lower() else "Hindi" if "hindi" in language.lower() else "English"
+        if live_connected:
+            weather_source = "open_meteo_live"
+            weather_disclaimer = {
+                "English": (
+                    f"Adjusted using live Open-Meteo telemetry for {farm_location}: "
+                    f"{eff_temp}°C, {eff_weather_cond}, 3-day rainfall forecast {forecast_3d_mm} mm, ET0 {et0_mm_day} mm/day."
+                ),
+                "Telugu": (
+                    f"{farm_location} కోసం లైవ్ Open-Meteo వాతావరణ డేటా ({eff_temp}°C, {eff_weather_cond}, "
+                    f"3-రోజుల వర్ష సూచన {forecast_3d_mm} మి.మీ, ET0 {et0_mm_day} మి.మీ/రోజు) ఆధారంగా సర్దుబాటు చేయబడింది."
+                ),
+                "Hindi": (
+                    f"{farm_location} के लिए लाइव Open-Meteo मौसम डेटा ({eff_temp}°C, {eff_weather_cond}, "
+                    f"3-दिवसीय वर्षा पूर्वानुमान {forecast_3d_mm} मिमी, ET0 {et0_mm_day} मिमी/दिन) के अनुसार समायोजित।"
+                ),
+            }[lang_key]
+        else:
+            weather_source = "user_input" if (temperature is not None or rainfall_info) else "offline_seasonal_baseline"
+            weather_disclaimer = {
+                "English": "Based on ICAR agricultural water guidelines (live weather feed unavailable or user-supplied inputs applied; verify local rain before irrigating).",
+                "Telugu": "ICAR వ్యవసాయ నీటి మార్గదర్శకాల ఆధారంగా రూపొందించబడింది (లైవ్ వాతావరణ డేటా లేనందున వర్షాన్ని పరిశీలించి నీరు పెట్టండి).",
+                "Hindi": "ICAR कृषि जल दिशानिर्देशों पर आधारित (लाइव मौसम डेटा उपलब्ध न होने के कारण सिंचाई से पहले स्थानीय बारिश की जांच करें)।",
+            }[lang_key]
 
         # Critical stages localized
-        lang_key = "Telugu" if "telugu" in language.lower() else "Hindi" if "hindi" in language.lower() else "English"
         stages_output = []
 
         for st in profile["critical_stages"]:
@@ -1078,9 +1249,15 @@ class AgronomyService:
             "growth_stage": growth_stage,
             "soil_type": soil_type,
             "irrigation_method": irrigation_method,
+            "water_availability": water_availability or "Moderate",
             "cultivation_area": f"{area_val} acres",
-            "weather_condition": weather_condition,
-            "rainfall_status": rainfall_info or "0 mm (Normal dry spell)",
+            "weather_condition": eff_weather_cond or "Not connected to live weather API",
+            "weather_source": weather_source,
+            "live_weather_connected": live_connected,
+            "et0_mm_day": et0_mm_day,
+            "rainfall_forecast_3d": forecast_3d_mm if live_connected else None,
+            "weather_note": weather_disclaimer,
+            "rainfall_status": eff_rainfall_info or "No real-time rainfall input supplied",
             "daily_water_need": daily_water_str,
             "recommended_interval": interval_text,
             "best_irrigation_time": "Early Morning (6:00 AM - 9:00 AM) or Evening (5:00 PM - 7:00 PM)",
@@ -1088,4 +1265,339 @@ class AgronomyService:
             "water_saving_tips": water_tips,
             "source": profile["source"],
             "language": language,
+        }
+
+    # --------------------------------------------------------------------------
+    # 4. DYNAMIC CROP RECOMMENDATION ENGINE
+    # --------------------------------------------------------------------------
+    @staticmethod
+    def recommend_crops_dynamic(
+        soil_type: Optional[str] = None,
+        soil_ph: Optional[float] = 6.8,
+        season: Optional[str] = None,
+        rainfall: Optional[float] = 850,
+        temperature: Optional[float] = 28.0,
+        water_availability: Optional[str] = "Moderate",
+        irrigation_method: Optional[str] = "Surface / Canal",
+        nitrogen: Optional[float] = None,
+        phosphorus: Optional[float] = None,
+        potassium: Optional[float] = None,
+        land_size: Optional[float] = 2.0,
+        location: Optional[str] = "Telangana",
+        previous_crop: Optional[str] = None,
+        language: str = "English",
+    ) -> Dict[str, Any]:
+        """
+        Evaluates all provided agro-climatic, soil, water, and seasonal inputs independently
+        to compute tailored crop rankings without fixed outputs or fabricated profit guarantees.
+        """
+        lang_key = "Telugu" if "telugu" in language.lower() else "Hindi" if "hindi" in language.lower() else "English"
+
+        if not soil_type and not season:
+            return {
+                "status": "needs_clarification",
+                "needs_clarification": True,
+                "message": "Please provide your Soil Type, Growing Season, and Water Availability so AgriAI can evaluate suitable crops accurately.",
+                "recommendations": [],
+            }
+
+        soil_clean = (soil_type or "Loamy").lower()
+        season_clean = (season or "Kharif").lower()
+        water_clean = (water_availability or "Moderate").lower()
+        irrig_clean = (irrigation_method or "").lower()
+        prev_clean = (previous_crop or "").lower()
+        ph_val = float(soil_ph if soil_ph is not None else 6.8)
+        rain_val = float(rainfall if rainfall is not None else 750)
+        temp_val = float(temperature if temperature is not None else 28.0)
+
+        # Comprehensive ICAR-grounded Crop Catalog
+        CROP_CATALOG = [
+            {
+                "name": "Rice (Paddy)",
+                "seasons": ["kharif", "monsoon", "rainy", "rabi"],
+                "soils": ["clay", "alluvial", "loam"],
+                "ph_min": 5.5, "ph_max": 7.8,
+                "water_level": "high",
+                "min_rain": 750,
+                "temp_range": (20, 36),
+                "duration": "120–140 days",
+                "water_requirement": "High (900–1200 mm; AWD or assured canal/borewell needed)",
+                "soil_requirements": "Clay, clay loam, or alluvial soils capable of retaining standing moisture.",
+                "climate_requirements": "Warm humid climate (20–36°C) with high monsoon rainfall or assured irrigation.",
+                "varieties": "BPT-5204 (Samba Mahsuri), MTU-1010, RNR-15048",
+                "risks": "Susceptible to drought stress, Yellow Stem Borer, and Rice Blast under erratic water supply.",
+                "source": "Rice_Cultivation_Manual.pdf (ICAR-NRRI, Page 12)",
+            },
+            {
+                "name": "Cotton",
+                "seasons": ["kharif", "monsoon", "rainy"],
+                "soils": ["black", "vertisol", "clay"],
+                "ph_min": 6.0, "ph_max": 8.4,
+                "water_level": "moderate",
+                "min_rain": 500,
+                "temp_range": (21, 38),
+                "duration": "150–170 days",
+                "water_requirement": "Moderate (550–700 mm; well-suited to drip or alternate furrow irrigation)",
+                "soil_requirements": "Deep black cotton soils (Vertisols) or well-drained clay loam with moisture retention.",
+                "climate_requirements": "Frost-free warm season (21–38°C) with dry sunshine during boll opening.",
+                "varieties": "ICAR-CICR Bt Hybrids, Mallika, Suraj (HDPS)",
+                "risks": "Pink Bollworm and Whitefly outbreaks; sensitive to prolonged waterlogging.",
+                "source": "Cotton_Production_Technology.pdf (ICAR-CICR, Page 8)",
+            },
+            {
+                "name": "Groundnut (Peanut)",
+                "seasons": ["kharif", "rabi", "zaid", "summer", "rainy"],
+                "soils": ["red", "sandy", "loam", "alluvial"],
+                "ph_min": 5.8, "ph_max": 7.8,
+                "water_level": "low",
+                "min_rain": 350,
+                "temp_range": (22, 37),
+                "duration": "105–120 days",
+                "water_requirement": "Low–Moderate (400–500 mm; ideal for low/moderate water & sprinkler irrigation)",
+                "soil_requirements": "Well-drained red sandy loam or light alluvial soils allowing easy peg penetration.",
+                "climate_requirements": "Warm temperatures (22–37°C) with dry weather during pod maturity.",
+                "varieties": "Kadiri-6, Dharani, TAG-24, K-9",
+                "risks": "Tikka leaf spot, collar rot in heavy waterlogged clay, calcium deficiency causing empty pods.",
+                "source": "Groundnut_Package_of_Practices.pdf (ICAR-DGR, Page 9)",
+            },
+            {
+                "name": "Maize (Corn)",
+                "seasons": ["kharif", "rabi", "zaid", "summer", "rainy"],
+                "soils": ["red", "loam", "alluvial", "black"],
+                "ph_min": 5.8, "ph_max": 7.5,
+                "water_level": "moderate",
+                "min_rain": 450,
+                "temp_range": (18, 36),
+                "duration": "95–115 days",
+                "water_requirement": "Moderate (450–600 mm; strictly requires well-drained ridges/furrows)",
+                "soil_requirements": "Well-drained fertile loamy, red loam, or alluvial soils with neutral pH (6.0–7.5).",
+                "climate_requirements": "18–36°C; critical moisture needed at tasseling and silking stages.",
+                "varieties": "DHM-117, Vivek Hybrid, Bio-9681",
+                "risks": "Highly sensitive to waterlogging; Fall Armyworm (FAW) infestation during whorl stage.",
+                "source": "Maize_Crop_Production_Guide.pdf (ICAR-IIMR, Page 12)",
+            },
+            {
+                "name": "Green Gram / Black Gram (Mung/Urad Pulses)",
+                "seasons": ["zaid", "summer", "kharif", "rabi"],
+                "soils": ["black", "red", "loam", "alluvial", "sandy"],
+                "ph_min": 6.0, "ph_max": 8.0,
+                "water_level": "low",
+                "min_rain": 250,
+                "temp_range": (25, 42),
+                "duration": "60–75 days",
+                "water_requirement": "Low (250–350 mm; drought-tolerant short-duration pulse for low water & summer)",
+                "soil_requirements": "Adaptable to black cotton residual moisture, red loam, and alluvial soils.",
+                "climate_requirements": "Thrives in warm summer (25–42°C) and low-water conditions; fixes atmospheric nitrogen.",
+                "varieties": "IPM 2-3, LGG-460, PU-31",
+                "risks": "Yellow Mosaic Virus (whitefly vector) and pod borer during flowering.",
+                "source": "Soil_Health_Guide.pdf & ICAR Pulse Manual (Page 12)",
+            },
+            {
+                "name": "Redgram (Pigeonpea / Arhar)",
+                "seasons": ["kharif", "rainy"],
+                "soils": ["red", "black", "loam"],
+                "ph_min": 6.0, "ph_max": 8.0,
+                "water_level": "low",
+                "min_rain": 400,
+                "temp_range": (22, 38),
+                "duration": "150–180 days",
+                "water_requirement": "Low (350–500 mm; deep taproot tolerates dry spells well)",
+                "soil_requirements": "Deep red loam or well-drained black soils without standing water.",
+                "climate_requirements": "Warm Kharif conditions; ideal as an intercrop or rotation crop after cereals.",
+                "varieties": "ICPL-87119 (Asha), PRG-176",
+                "risks": "Helicoverpa pod borer at flowering and Fusarium wilt in waterlogged patches.",
+                "source": "Redgram_Pigeonpea_Manual.pdf (ICAR, Page 6)",
+            },
+            {
+                "name": "Chilli (Irrigated Horticulture)",
+                "seasons": ["kharif", "rabi", "zaid"],
+                "soils": ["black", "red", "loam"],
+                "ph_min": 6.0, "ph_max": 7.5,
+                "water_level": "moderate",
+                "min_rain": 500,
+                "temp_range": (20, 35),
+                "duration": "150–180 days",
+                "water_requirement": "Moderate (Drip irrigation + raised beds strongly recommended)",
+                "soil_requirements": "Well-drained black loam or fertile red sandy loam rich in organic matter.",
+                "climate_requirements": "20–35°C; extremes >38°C cause flower drop.",
+                "varieties": "Teja, Byadgi, LCA-625",
+                "risks": "Thrips, yellow mites, leaf curl virus, and root rot if soil drainage is poor.",
+                "source": "Chilli_Crop_Management.pdf (ICAR-IIHR, Page 14)",
+            },
+            {
+                "name": "Wheat",
+                "seasons": ["rabi", "winter"],
+                "soils": ["alluvial", "clay", "loam"],
+                "ph_min": 6.0, "ph_max": 8.0,
+                "water_level": "moderate",
+                "min_rain": 300,
+                "temp_range": (10, 26),
+                "duration": "115–135 days",
+                "water_requirement": "Moderate (4–6 irrigations at CRI, tillering, jointing, flowering, milk stages)",
+                "soil_requirements": "Well-drained alluvial or fertile clay loam soils.",
+                "climate_requirements": "Cool winter (10–26°C) during vegetative growth and grain filling.",
+                "varieties": "HD-2967, HD-3086, DBW-187",
+                "risks": "Heat stress in late March and Yellow Stripe Rust in humid winters.",
+                "source": "Wheat_Cultivation_Practices.pdf (ICAR, Page 10)",
+            },
+            {
+                "name": "Soybean",
+                "seasons": ["kharif", "rainy"],
+                "soils": ["black", "vertisol", "clay", "loam"],
+                "ph_min": 6.0, "ph_max": 7.5,
+                "water_level": "moderate",
+                "min_rain": 550,
+                "temp_range": (20, 34),
+                "duration": "95–110 days",
+                "water_requirement": "Moderate (450–600 mm; Broad Bed Furrow system prevents waterlogging)",
+                "soil_requirements": "Well-drained black cotton or clay loam soils.",
+                "climate_requirements": "Warm rainy Kharif climate (20–34°C).",
+                "varieties": "JS-9560, JS-335, NRC-130",
+                "risks": "Girdle beetle and waterlogging damage if flat-planted in heavy Vertisols.",
+                "source": "Soybean_Production_Guide.pdf (ICAR, Page 7)",
+            },
+            {
+                "name": "Sesame / Sunflower (Oilseed)",
+                "seasons": ["zaid", "summer", "rabi"],
+                "soils": ["black", "red", "sandy", "loam"],
+                "ph_min": 5.8, "ph_max": 8.0,
+                "water_level": "low",
+                "min_rain": 250,
+                "temp_range": (24, 42),
+                "duration": "85–100 days",
+                "water_requirement": "Low (250–400 mm; well-suited for low-water summer/zaid seasons)",
+                "soil_requirements": "Well-drained light to medium black or red sandy loam soils.",
+                "climate_requirements": "Tolerates high summer temperatures (24–42°C) and limited irrigation.",
+                "varieties": "Swetha Til, DRSH-1",
+                "risks": "Phyllody in sesame and head borer in sunflower.",
+                "source": "ICAR Oilseeds Package of Practices (Page 11)",
+            },
+        ]
+
+        scored_crops = []
+        for c in CROP_CATALOG:
+            score = 0
+            reasons = []
+
+            # 1. Season match (Critical weight)
+            if any(s in season_clean for s in c["seasons"]):
+                score += 35
+                reasons.append(f"Matches {season or 'selected'} season calendar")
+            else:
+                score -= 25
+
+            # 2. Soil match
+            if any(s in soil_clean for s in c["soils"]):
+                score += 25
+                reasons.append(f"Compatible with {soil_type or 'selected'} soil texture")
+            else:
+                score -= 10
+
+            # 3. Water availability & Rainfall match
+            if "low" in water_clean or "rainfed" in irrig_clean or rain_val < 500:
+                if c["water_level"] == "low":
+                    score += 30
+                    reasons.append("Well-suited to low water availability")
+                elif c["water_level"] == "high":
+                    score -= 45  # Strongly exclude Paddy under low water!
+                else:
+                    score += 5 if "drip" in irrig_clean else -10
+            elif "high" in water_clean or "good" in water_clean or rain_val >= 850:
+                if c["water_level"] == "high":
+                    score += 25
+                    reasons.append("Abundant water/rainfall supports high-moisture crop")
+                elif c["water_level"] == "moderate":
+                    score += 20
+                    reasons.append("Moisture conditions match moderate water demand")
+                else:
+                    score += 10
+            else:  # Moderate water
+                if c["water_level"] == "moderate":
+                    score += 25
+                    reasons.append("Fits moderate irrigation availability")
+                elif c["water_level"] == "low":
+                    score += 18
+                    reasons.append("Safe water margin under moderate supply")
+                else:
+                    score -= 15
+
+            # 4. Soil pH range
+            if c["ph_min"] <= ph_val <= c["ph_max"]:
+                score += 15
+                reasons.append(f"Soil pH ({ph_val}) is within optimal {c['ph_min']}–{c['ph_max']} range")
+            else:
+                score -= 20
+
+            # 5. Temperature suitability
+            tmin, tmax = c["temp_range"]
+            if tmin <= temp_val <= tmax:
+                score += 10
+            else:
+                score -= 15
+
+            # 6. Crop rotation bonus (avoid monocropping same family)
+            c_low = c["name"].lower()
+            if prev_clean:
+                if prev_clean in c_low:
+                    score -= 20
+                elif ("rice" in prev_clean or "cotton" in prev_clean or "maize" in prev_clean) and (
+                    "gram" in c_low or "groundnut" in c_low or "soybean" in c_low
+                ):
+                    score += 15
+                    reasons.append(f"Provides nitrogen-fixing legume rotation after {previous_crop}")
+
+            # 7. Soil nitrogen check if provided
+            if nitrogen is not None and float(nitrogen) < 100 and ("gram" in c_low or "groundnut" in c_low):
+                score += 10
+                reasons.append("Low soil nitrogen favors biological N-fixation legumes")
+
+            scored_crops.append((score, c, reasons))
+
+        scored_crops.sort(key=lambda x: x[0], reverse=True)
+        top_matches = [item for item in scored_crops if item[0] >= 35][:4]
+        if not top_matches:
+            top_matches = scored_crops[:3]
+
+        recommendations = []
+        for score, c, reasons in top_matches:
+            suitability_label = (
+                "Highly Suitable" if score >= 80
+                else "Suitable" if score >= 55
+                else "Moderately Suitable (Manage Inputs)"
+            )
+            recommendations.append({
+                "name": c["name"],
+                "suitability_score": max(40, min(98, score)),
+                "suitability": suitability_label,
+                "suitability_explanation": "; ".join(reasons) if reasons else f"Evaluated against {soil_type} soil and {season} conditions.",
+                "soil_requirements": c["soil_requirements"],
+                "climate_requirements": c["climate_requirements"],
+                "water_requirement": c["water_requirement"],
+                "growing_season": season or ", ".join([s.title() for s in c["seasons"]]),
+                "duration": c["duration"],
+                "key_varieties": c["varieties"],
+                "cultivation_considerations": f"Recommended for {land_size or 1} acres using {irrigation_method or 'standard'} irrigation in {location or 'your region'}.",
+                "potential_risks": c["risks"],
+                "source": c["source"],
+            })
+
+        rationale = [
+            f"Evaluated Soil Type: {soil_type or 'Default Loamy'} with pH {ph_val}",
+            f"Season & Climate: {season or 'Kharif'} (Rainfall: {rain_val} mm, Temp: {temp_val}°C)",
+            f"Water & Irrigation: {water_availability or 'Moderate'} availability ({irrigation_method or 'Standard'})",
+            "Note: Suitability rankings are based on ICAR agro-climatic guidelines without unverified yield/profit guarantees.",
+        ]
+        if previous_crop:
+            rationale.insert(3, f"Crop Rotation Considered: Prior crop was {previous_crop}")
+
+        return {
+            "status": "success",
+            "needs_clarification": False,
+            "season": season or "Kharif",
+            "soil_type": soil_type or "Loamy",
+            "soil_ph": ph_val,
+            "water_availability": water_availability or "Moderate",
+            "language": lang_key,
+            "recommendations": recommendations,
+            "rationale": rationale,
         }
