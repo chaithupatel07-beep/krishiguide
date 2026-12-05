@@ -272,7 +272,8 @@ def run_auth_suite():
         assert cors_res.headers.get("access-control-allow-credentials") == "true"
 
         vercel_cfg = json.loads((ROOT_DIR / "vercel.json").read_text(encoding="utf-8"))
-        assert vercel_cfg["rewrites"][0]["source"] == "/((?!api/).*)"
+        rewrite_sources = [r["source"] for r in vercel_cfg["rewrites"]]
+        assert "/api/:path*" in rewrite_sources and "/((?!api/).*)" in rewrite_sources
 
         fe_src = (ROOT_DIR / "src" / "App.jsx").read_text(encoding="utf-8")
         assert 'defaultValue="••••••••"' not in fe_src
