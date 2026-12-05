@@ -6,6 +6,8 @@ from app.services.embeddings import EmbeddingService
 from app.services.vector_store import vector_store
 from app.core.logging import logger
 
+LAST_SEED_ERRORS: Dict[str, str] = {}
+
 VERIFIED_SEED_DOCUMENTS = [
     {
         "document_name": "Rice_Cultivation_Manual.pdf",
@@ -653,6 +655,7 @@ async def seed_verified_agricultural_documents(session: AsyncSession) -> int:
         return total_seeded
 
     except Exception as e:
+        LAST_SEED_ERRORS["docs"] = str(e)[:200]
         logger.error(f"Error seeding verified documents: {e}", exc_info=True)
         await session.rollback()
         return 0
@@ -822,6 +825,7 @@ async def seed_expert_and_demo_cases(session: AsyncSession):
             logger.info("Seeded demo agricultural consultation case #1 and notifications.")
 
     except Exception as ex:
+        LAST_SEED_ERRORS["cases"] = str(ex)[:200]
         logger.warning(f"Notice while seeding expert and demo cases: {ex}")
         await session.rollback()
 
@@ -890,6 +894,7 @@ async def seed_qa_bank_if_empty(session: AsyncSession) -> int:
             logger.info(f"Seeded {inserted} trilingual Q&As into agricultural_qa.")
         return inserted
     except Exception as ex:
+        LAST_SEED_ERRORS["qa"] = str(ex)[:200]
         logger.warning(f"Notice while seeding Q&A knowledge bank: {ex}")
         await session.rollback()
         return 0

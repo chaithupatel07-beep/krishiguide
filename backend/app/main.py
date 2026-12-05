@@ -63,6 +63,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 seed_verified_agricultural_documents,
                 seed_expert_and_demo_cases,
                 seed_qa_bank_if_empty,
+                LAST_SEED_ERRORS,
             )
             from app.services.vector_store import vector_store
             from sqlalchemy import text
@@ -98,6 +99,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 except Exception as step_err:
                     diag["steps"][step_name] = f"err:{str(step_err)[:160]}"
                     logger.warning(f"Startup step '{step_name}' notice: {step_err}")
+            diag["seed_errors"] = dict(LAST_SEED_ERRORS)
         except Exception as e:
             diag["steps"]["fatal"] = str(e)[:200]
             logger.warning(f"Database auto-setup step notice: {e}")
