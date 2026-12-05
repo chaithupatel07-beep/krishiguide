@@ -55,6 +55,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             async with AsyncSessionLocal() as session:
                 await seed_verified_agricultural_documents(session)
                 await seed_expert_and_demo_cases(session)
+                from app.services.seed_service import seed_qa_bank_if_empty
+                await seed_qa_bank_if_empty(session)
                 from app.services.vector_store import vector_store
                 await vector_store.sync_from_database(session)
         except Exception as e:

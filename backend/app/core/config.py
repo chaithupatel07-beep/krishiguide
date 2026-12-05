@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     LLM_MODEL: str = "gemini-3.6-flash"
     GEMINI_TEMPERATURE: float = 0.4
     GEMINI_MAX_OUTPUT_TOKENS: int = 2048
+    LOW_MEMORY_MODE: bool = False
     EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
     VECTOR_DB_TYPE: str = "qdrant"  # "pgvector", "qdrant", "memory"
     QDRANT_URL: str = "http://127.0.0.1:6333"

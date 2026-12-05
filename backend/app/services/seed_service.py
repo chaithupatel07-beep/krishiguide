@@ -823,3 +823,71 @@ async def seed_expert_and_demo_cases(session: AsyncSession):
     except Exception as ex:
         logger.warning(f"Notice while seeding expert and demo cases: {ex}")
         await session.rollback()
+
+
+async def seed_qa_bank_if_empty(session: AsyncSession) -> int:
+    """Seeds the 315 trilingual Agricultural Q&A Knowledge Bank when agricultural_qa is empty."""
+    from app.models.agricultural_qa import AgriculturalQA, QAFollowup, QADocumentMapping
+    from app.data import ALL_QA_ENTRIES
+
+    try:
+        existing_cnt = (await session.execute(select(func.count(AgriculturalQA.id)))).scalar() or 0
+        if existing_cnt >= len(ALL_QA_ENTRIES):
+            return existing_cnt
+
+        docs = (await session.execute(select(Document.id, Document.document_name))).all()
+        doc_map = {name.lower(): did for did, name in docs}
+        fallback_doc_id = docs[0][0] if docs else None
+
+        inserted = 0
+        for entry in ALL_QA_ENTRIES:
+            qid = entry["question_id"]
+            exists = (await session.execute(select(AgriculturalQA.id).where(AgriculturalQA.question_id == qid))).first()
+            if exists:
+                continue
+            src_name = (entry.get("preferred_doc") or "").lower()
+            src_doc_id = doc_map.get(src_name, fallback_doc_id)
+
+            qa_row = AgriculturalQA(
+                question_id=qid,
+                crop=entry["crop"],
+                category=entry["category"],
+                topic=entry["topic"],
+                question_en=entry["question"]["en"],
+                answer_en=entry["answer"]["en"],
+                question_te=entry["question"]["te"],
+                answer_te=entry["answer"]["te"],
+                question_hi=entry["question"]["hi"],
+                answer_hi=entry["answer"]["hi"],
+                source_document_id=src_doc_id,
+                source_page=int(entry.get("preferred_page") or 1),
+                source_publisher=entry.get("source_publisher") or "ICAR",
+                keywords=entry.get("keywords") or [],
+                verification_status="verified" if src_name in doc_map else "needs_review",
+            )
+            session.add(qa_row)
+            await session.flush()
+
+            for fq in (entry.get("followups") or []):
+                session.add(QAFollowup(
+                    question_id=qid,
+                    followup_en=fq["en"],
+                    followup_te=fq["te"],
+                    followup_hi=fq["hi"],
+                ))
+            if src_doc_id:
+                session.add(QADocumentMapping(
+                    question_id=qid,
+                    document_id=src_doc_id,
+                    relevance_score=0.95,
+                ))
+            inserted += 1
+
+        if inserted > 0:
+            await session.commit()
+            logger.info(f"Seeded {inserted} trilingual Q&As into agricultural_qa.")
+        return inserted
+    except Exception as ex:
+        logger.warning(f"Notice while seeding Q&A knowledge bank: {ex}")
+        await session.rollback()
+        return 0
