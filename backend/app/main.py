@@ -42,13 +42,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             )
             from sqlalchemy import text
 
-            async with engine.begin() as conn:
-                if conn.dialect.name == "postgresql":
-                    try:
-                        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            import app.models.document as doc_model
+
+            if engine.dialect.name == "postgresql":
+                try:
+                    async with engine.begin() as ext_conn:
+                        await ext_conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+                        doc_model.PGVECTOR_AVAILABLE = True
                         logger.info("PostgreSQL pgvector extension active.")
-                    except Exception as ve:
-                        logger.info(f"PostgreSQL pgvector extension check: {ve}")
+                except Exception as ve:
+                    doc_model.PGVECTOR_AVAILABLE = False
+                    logger.info(f"PostgreSQL pgvector extension unavailable ({ve}); using JSON vector storage + Qdrant.")
+
+            async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
                 logger.info("SQL database schema verified/created.")
 

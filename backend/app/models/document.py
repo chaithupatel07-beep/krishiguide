@@ -6,11 +6,14 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database.base import Base, TimestampMixin
 
 
+PGVECTOR_AVAILABLE = False
+
+
 class VectorType(TypeDecorator):
     """
     Platform-independent vector type.
-    Uses PostgreSQL's pgvector Vector(dim) when on postgresql dialect,
-    and falls back to JSON on SQLite/MySQL engines.
+    Uses PostgreSQL's pgvector Vector(dim) only when the pgvector extension is active,
+    and falls back to JSON cleanly on SQLite, MySQL, or Postgres without pgvector.
     """
     impl = JSON
     cache_ok = True
@@ -20,7 +23,7 @@ class VectorType(TypeDecorator):
         super().__init__(*args, **kwargs)
 
     def load_dialect_impl(self, dialect):
-        if dialect.name == "postgresql":
+        if dialect.name == "postgresql" and PGVECTOR_AVAILABLE:
             try:
                 from pgvector.sqlalchemy import Vector
                 return dialect.type_descriptor(Vector(self.dim))
@@ -31,7 +34,7 @@ class VectorType(TypeDecorator):
     def process_bind_param(self, value, dialect):
         if value is None:
             return None
-        if dialect.name == "postgresql":
+        if dialect.name == "postgresql" and PGVECTOR_AVAILABLE:
             return value
         if isinstance(value, list):
             return value
