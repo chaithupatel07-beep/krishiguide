@@ -30,15 +30,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan manager for startup, pgvector check, table setup, and graceful shutdown."""
     import asyncio
     logger.info(f"Starting {settings.PROJECT_NAME} v{settings.VERSION} [{settings.ENVIRONMENT}]")
+    diag = {
+        "db_connected": False,
+        "db_dialect": None,
+        "db_attempts": 0,
+        "db_error": None,
+        "steps": {},
+    }
+    app.state.startup_diagnostics = diag
 
     db_status = {"connected": False}
     for attempt in range(1, 6):
+        diag["db_attempts"] = attempt
         db_status = await check_db_connection()
         if db_status.get("connected"):
             break
         logger.warning(f"Database not ready at startup (attempt {attempt}/5): {db_status.get('error')}")
         if attempt < 5:
             await asyncio.sleep(2)
+
+    diag["db_connected"] = bool(db_status.get("connected"))
+    diag["db_dialect"] = db_status.get("database")
+    diag["db_error"] = db_status.get("error")
 
     if db_status.get("connected"):
         logger.info(f"Connected to database successfully ({db_status.get('database')})")
@@ -60,13 +73,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     async with engine.begin() as ext_conn:
                         await ext_conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
                         doc_model.PGVECTOR_AVAILABLE = True
+                        diag["steps"]["pgvector"] = "active"
                         logger.info("PostgreSQL pgvector extension active.")
                 except Exception as ve:
                     doc_model.PGVECTOR_AVAILABLE = False
+                    diag["steps"]["pgvector"] = f"unavailable: {str(ve)[:120]}"
                     logger.info(f"PostgreSQL pgvector extension unavailable ({ve}); using JSON vector storage + Qdrant.")
 
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
+                diag["steps"]["create_all"] = "ok"
                 logger.info("SQL database schema verified/created.")
 
             for step_name, step_fn in [
@@ -77,10 +93,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             ]:
                 try:
                     async with AsyncSessionLocal() as session:
-                        await step_fn(session)
+                        res = await step_fn(session)
+                        diag["steps"][step_name] = f"ok:{res}"
                 except Exception as step_err:
+                    diag["steps"][step_name] = f"err:{str(step_err)[:160]}"
                     logger.warning(f"Startup step '{step_name}' notice: {step_err}")
         except Exception as e:
+            diag["steps"]["fatal"] = str(e)[:200]
             logger.warning(f"Database auto-setup step notice: {e}")
     else:
         logger.warning(f"Database connection warning at startup: {db_status.get('error')}")
@@ -338,6 +357,7 @@ async def system_infrastructure_status(probe: bool = False, location: str = "Hyd
             "vector_db_type": settings.VECTOR_DB_TYPE,
         },
         "weather": weather_info,
+        "startup": getattr(app.state, "startup_diagnostics", {}),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
