@@ -28,8 +28,18 @@ from app.api.qa import router as qa_router
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan manager for startup, pgvector check, table setup, and graceful shutdown."""
+    import asyncio
     logger.info(f"Starting {settings.PROJECT_NAME} v{settings.VERSION} [{settings.ENVIRONMENT}]")
-    db_status = await check_db_connection()
+
+    db_status = {"connected": False}
+    for attempt in range(1, 6):
+        db_status = await check_db_connection()
+        if db_status.get("connected"):
+            break
+        logger.warning(f"Database not ready at startup (attempt {attempt}/5): {db_status.get('error')}")
+        if attempt < 5:
+            await asyncio.sleep(2)
+
     if db_status.get("connected"):
         logger.info(f"Connected to database successfully ({db_status.get('database')})")
         try:
@@ -39,9 +49,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             from app.services.seed_service import (
                 seed_verified_agricultural_documents,
                 seed_expert_and_demo_cases,
+                seed_qa_bank_if_empty,
             )
+            from app.services.vector_store import vector_store
             from sqlalchemy import text
-
             import app.models.document as doc_model
 
             if engine.dialect.name == "postgresql":
@@ -58,13 +69,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 await conn.run_sync(Base.metadata.create_all)
                 logger.info("SQL database schema verified/created.")
 
-            async with AsyncSessionLocal() as session:
-                await seed_verified_agricultural_documents(session)
-                await seed_expert_and_demo_cases(session)
-                from app.services.seed_service import seed_qa_bank_if_empty
-                await seed_qa_bank_if_empty(session)
-                from app.services.vector_store import vector_store
-                await vector_store.sync_from_database(session)
+            for step_name, step_fn in [
+                ("seed_verified_agricultural_documents", seed_verified_agricultural_documents),
+                ("seed_expert_and_demo_cases", seed_expert_and_demo_cases),
+                ("seed_qa_bank_if_empty", seed_qa_bank_if_empty),
+                ("vector_store.sync_from_database", vector_store.sync_from_database),
+            ]:
+                try:
+                    async with AsyncSessionLocal() as session:
+                        await step_fn(session)
+                except Exception as step_err:
+                    logger.warning(f"Startup step '{step_name}' notice: {step_err}")
         except Exception as e:
             logger.warning(f"Database auto-setup step notice: {e}")
     else:

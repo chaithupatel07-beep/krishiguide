@@ -185,9 +185,12 @@ class HybridSearchService:
             # accidental generic word (e.g. 'tree' in 'binary tree') does not leak chunks.
             if (not category_filter or category_filter == "general") and not crop_filter:
                 matched_toks = matched_token_count_map.get(key, 0)
-                if sem_score < 0.22 and raw_lex < 5.5:
+                min_sem_low = 0.12 if settings.LOW_MEMORY_MODE else 0.22
+                min_sem_en = 0.16 if settings.LOW_MEMORY_MODE else 0.28
+                min_lex = 3.5 if settings.LOW_MEMORY_MODE else 5.5
+                if sem_score < min_sem_low and raw_lex < min_lex:
                     continue
-                if preferred_language == "English" and sem_score < 0.28 and matched_toks < 2 and raw_lex < 10.0:
+                if preferred_language == "English" and sem_score < min_sem_en and matched_toks < 2 and raw_lex < 10.0:
                     continue
 
             # Topic-specific filtering & affinity boost

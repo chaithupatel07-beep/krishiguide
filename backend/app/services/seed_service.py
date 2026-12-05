@@ -609,10 +609,11 @@ async def seed_verified_agricultural_documents(session: AsyncSession) -> int:
             session.add(doc)
             await session.flush()  # assign doc.id
 
+            import uuid as _uuid
             vector_items = []
             for idx, c in enumerate(doc_data["chunks"]):
                 vec = EmbeddingService.embed_text(c["text"])
-                point_id = f"seed-doc{doc.id}-c{idx}"
+                point_id = str(_uuid.uuid5(_uuid.NAMESPACE_DNS, f"agriai-seed-doc{doc.id}-c{idx}"))
                 inferred_topic = c.get("topic") or _infer_doc_topic(doc_data["document_name"], c["text"])
                 inferred_crop = c.get("crop") or _infer_doc_crop(doc_data["document_name"], c["text"])
 
@@ -835,6 +836,9 @@ async def seed_qa_bank_if_empty(session: AsyncSession) -> int:
         if existing_cnt >= len(ALL_QA_ENTRIES):
             return existing_cnt
 
+        existing_qids = set(
+            (await session.execute(select(AgriculturalQA.question_id))).scalars().all()
+        )
         docs = (await session.execute(select(Document.id, Document.document_name))).all()
         doc_map = {name.lower(): did for did, name in docs}
         fallback_doc_id = docs[0][0] if docs else None
@@ -842,8 +846,7 @@ async def seed_qa_bank_if_empty(session: AsyncSession) -> int:
         inserted = 0
         for entry in ALL_QA_ENTRIES:
             qid = entry["question_id"]
-            exists = (await session.execute(select(AgriculturalQA.id).where(AgriculturalQA.question_id == qid))).first()
-            if exists:
+            if qid in existing_qids:
                 continue
             src_name = (entry.get("preferred_doc") or "").lower()
             src_doc_id = doc_map.get(src_name, fallback_doc_id)
@@ -853,12 +856,12 @@ async def seed_qa_bank_if_empty(session: AsyncSession) -> int:
                 crop=entry["crop"],
                 category=entry["category"],
                 topic=entry["topic"],
-                question_en=entry["question"]["en"],
-                answer_en=entry["answer"]["en"],
-                question_te=entry["question"]["te"],
-                answer_te=entry["answer"]["te"],
-                question_hi=entry["question"]["hi"],
-                answer_hi=entry["answer"]["hi"],
+                question_en=entry["question_en"],
+                answer_en=entry["answer_en"],
+                question_te=entry["question_te"],
+                answer_te=entry["answer_te"],
+                question_hi=entry["question_hi"],
+                answer_hi=entry["answer_hi"],
                 source_document_id=src_doc_id,
                 source_page=int(entry.get("preferred_page") or 1),
                 source_publisher=entry.get("source_publisher") or "ICAR",
@@ -866,14 +869,13 @@ async def seed_qa_bank_if_empty(session: AsyncSession) -> int:
                 verification_status="verified" if src_name in doc_map else "needs_review",
             )
             session.add(qa_row)
-            await session.flush()
 
             for fq in (entry.get("followups") or []):
                 session.add(QAFollowup(
                     question_id=qid,
-                    followup_en=fq["en"],
-                    followup_te=fq["te"],
-                    followup_hi=fq["hi"],
+                    followup_en=fq["followup_en"],
+                    followup_te=fq["followup_te"],
+                    followup_hi=fq["followup_hi"],
                 ))
             if src_doc_id:
                 session.add(QADocumentMapping(
