@@ -340,7 +340,7 @@ class AdminService:
         if payload.availability_status is not None:
             expert.availability_status = payload.availability_status.lower()
 
-        expert.updated_at = datetime.now(timezone.utc)
+        expert.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
         await db.commit()
         await db.refresh(expert)
 
@@ -375,7 +375,7 @@ class AdminService:
         prev_status = case.status
         case.expert_id = expert.id
         case.status = "assigned"
-        case.updated_at = datetime.now(timezone.utc)
+        case.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
 
         history = ExpertCaseHistory(
             case_id=case.id,
@@ -620,7 +620,7 @@ class ExpertService:
         prev_status = case.status
         case.expert_id = expert_user.id
         case.status = "in_progress"
-        case.updated_at = datetime.now(timezone.utc)
+        case.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
 
         history = ExpertCaseHistory(
             case_id=case.id,
@@ -661,7 +661,7 @@ class ExpertService:
 
         prev_status = case.status
         new_status = "answered" if not payload.mark_resolved else "resolved"
-        now = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
 
         case.expert_id = expert_user.id
         case.expert_response = payload.expert_response
@@ -758,7 +758,7 @@ class ExpertService:
                 link=f"/farmer/cases/{case.id}",
             )
 
-        case.updated_at = datetime.now(timezone.utc)
+        case.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
         await db.commit()
         await db.refresh(followup)
 
@@ -844,7 +844,7 @@ class ExpertService:
             if payload.availability_status is not None:
                 expert.availability_status = payload.availability_status.lower()
 
-        expert.updated_at = datetime.now(timezone.utc)
+        expert.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
         await db.commit()
         await db.refresh(expert)
         return await ExpertService.get_expert_profile(db, expert_user)

@@ -147,7 +147,7 @@ class ChatService:
             })
 
         # Touch conversation updated_at
-        conversation.updated_at = datetime.now(timezone.utc)
+        conversation.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
         await db.commit()
 
         return {

@@ -54,7 +54,7 @@ class FarmService:
             profile.irrigation_details = payload.irrigation_details
             if payload.preferred_language:
                 profile.preferred_language = payload.preferred_language
-            profile.updated_at = datetime.now(timezone.utc)
+            profile.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
         else:
             profile = FarmProfile(
                 user_id=user_id,
@@ -310,7 +310,7 @@ class FarmService:
             current_reminder["notification_tag"] = payload.notification_tag
 
         task.reminder_info = current_reminder
-        task.updated_at = datetime.now(timezone.utc)
+        task.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
 
         await db.commit()
         await db.refresh(task)
